@@ -55,6 +55,7 @@ export default {
         ]
       }
       const configRoutes = [
+        { id: 'config-boundaries', title: '智能标注模型', path: '/config/boundaries' },
         {
           id: 'config',
           title: this.$strings.HeaderSettings,

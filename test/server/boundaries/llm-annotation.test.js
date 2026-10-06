@@ -35,6 +35,9 @@ describe('LLM annotation/configuration, dummy credentials only',()=>{
   const pattern={kind:'outro',acousticVerified:true,negative:false,supportUnitIds:['a','b','c']};assert.equal(Policy.decide(rows,pattern).ok,true)
   rows[0].overlap.ok=false;assert.equal(Policy.decide(rows,pattern).ok,false)
  })
+ it('does not execute a positive outro when the LLM says transcription quality is poor',async()=>{
+  const t=await annotate(manager,input(),async data=>({...await judge(data),transcriptionQuality:'low'}),'poor-quality-judge');assert.equal(Policy.cue(t).reason,'LLM-transcription-quality-insufficient')
+ })
  it('gives an enabled reviewed manual override priority over automatic book mode',async()=>{
   const item={id:'book',getTrackList:()=>[]};manager.sourceEnvelope=async()=>({assetRevision:'asset',duration:60})
   await manager.write(manager.key('book',null),{version:1,origin:'manual',enabled:true,assetRevision:'asset',duration:60,segments:[{id:'human',start:50,end:60,kind:'outro',reviewStatus:'approved'}]})

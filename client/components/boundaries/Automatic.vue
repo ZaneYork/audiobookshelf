@@ -9,8 +9,9 @@
         <p role="status" aria-live="polite">{{ statusText }}</p>
         <p>手动拖回可回听，播放器可撤销刚才的跳过。直接与离线播放可使用已识别结果；HLS / Cast 暂不自动跳过。</p>
         <button type="button" :disabled="busy" @click="load">刷新状态</button>
-        <boundaries-llm-settings v-if="profile.canConfigureLLM" :key="accountScope" :item-id="itemId" />
-        <p v-if="profile.llmEnabled">智能标注已配置。可在下方查看转写和标注，也可通过审核页面调整起止点。</p>
+        <p v-if="profile.llmEnabled">服务器已启用智能标注。可在下方查看结果；人工更正是可选项。</p>
+        <p>模型地址和密钥统一由服务器管理员在服务端设置中管理，本书无需重复配置。</p>
+        <nuxt-link v-if="profile.canConfigureLLM" to="/config/boundaries">打开服务端智能标注设置</nuxt-link>
         <details>
           <summary>可选：查看转写、校正本书模式</summary>
           <p>只需校正本书模式，无需每章批准。文本本身不会决定切点；仍需跨章声学与位置证据。</p>
