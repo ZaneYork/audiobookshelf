@@ -88,6 +88,17 @@ class LibraryItemController {
     catch (error) { res.status(error.status || 400).json({ error: error.status === 409 ? 'Setting changed; reload' : 'Invalid personal book setting' }) }
   }
 
+  async getBoundaryLlmConfig(req, res) {
+    if (!req.user.isAdminOrUp || !req.user.canUpdate) return res.sendStatus(403)
+    try { res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().llm.get()) }
+    catch { res.status(503).json({ error: 'LLM settings unavailable' }) }
+  }
+  async putBoundaryLlmConfig(req, res) {
+    if (!req.user.isAdminOrUp || !req.user.canUpdate) return res.sendStatus(403)
+    try { res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().llm.save(req.body)) }
+    catch (error) { res.status(error.status || 400).json({ error: error.status === 409 ? 'Configuration changed; reload' : 'Invalid LLM configuration' }) }
+  }
+
   async automaticAdvice(req, res) {
     try { res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().automatic.advice(req.libraryItem)) }
     catch { res.status(400).json({ state: 'invalid-suggestion', executable: false }) }

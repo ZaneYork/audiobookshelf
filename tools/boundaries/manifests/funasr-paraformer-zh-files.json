@@ -1,0 +1,46 @@
+{
+  "repo": "funasr/paraformer-zh",
+  "revision": "d7811ee3ac581fbcfdeb37c98c6ba674028433dc",
+  "files": [
+    {
+      "rfilename": "README.md",
+      "blobId": "09724db9b2a03c1db73149e85e4bd03a6a1f279e",
+      "size": 3537
+    },
+    {
+      "rfilename": "am.mvn",
+      "blobId": "681910cd1ab6458b61474cdbf0d1ac5e810f7b0d",
+      "size": 11203
+    },
+    {
+      "rfilename": "config.yaml",
+      "blobId": "c0a9f403c8e62017afcd765e13006617f3e43471",
+      "size": 2509
+    },
+    {
+      "rfilename": "configuration.json",
+      "blobId": "6f77310bef84268f6c82ca0adf36a43d695a50ea",
+      "size": 472
+    },
+    {
+      "rfilename": "model.pt",
+      "blobId": "0bcfb7bd4a61ef09515db1e67d32b4a4b374161c",
+      "size": 880502012,
+      "lfs": {
+        "sha256": "5bba782a5e9196166233b9ab12ba04cadff9ef9212b4ff6153ed9290ff679025",
+        "size": 880502012,
+        "pointerSize": 134
+      }
+    },
+    {
+      "rfilename": "seg_dict",
+      "blobId": "fb19e07f2870b09b08226a42d7d5d6d26a3f3a16",
+      "size": 8287834
+    },
+    {
+      "rfilename": "tokens.json",
+      "blobId": "f8bc9c31ab1ba458aee5423fa24164958153f923",
+      "size": 93676
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "repo": "FunAudioLLM/SenseVoiceSmall",
+  "revision": "3847d57b6bdf2dd8875cb1508d2af43d80a16bf7",
+  "files": [
+    {
+      "rfilename": "README.md",
+      "blobId": "21ccb8d3bd78b977f6915ec907f866a217406c6a",
+      "size": 11952
+    },
+    {
+      "rfilename": "am.mvn",
+      "blobId": "681910cd1ab6458b61474cdbf0d1ac5e810f7b0d",
+      "size": 11203
+    },
+    {
+      "rfilename": "chn_jpn_yue_eng_ko_spectok.bpe.model",
+      "blobId": "72734d2b95d9bf34a2df2018846cf87edac3332d",
+      "size": 377341,
+      "lfs": {
+        "sha256": "aa87f86064c3730d799ddf7af3c04659151102cba548bce325cf06ba4da4e6a8",
+        "size": 377341,
+        "pointerSize": 131
+      }
+    },
+    {
+      "rfilename": "config.yaml",
+      "blobId": "26bb9d3d20a09ff389c1ddb24865771d2312fc0f",
+      "size": 1855
+    },
+    {
+      "rfilename": "configuration.json",
+      "blobId": "264d8171d2d6bfebf3c48d04bd325b34d9be1d9a",
+      "size": 396
+    },
+    {
+      "rfilename": "model.pt",
+      "blobId": "504783eeb5c68405034d837e954fc733d6677eba",
+      "size": 936291369,
+      "lfs": {
+        "sha256": "833ca2dcfdf8ec91bd4f31cfac36d6124e0c459074d5e909aec9cabe6204a3ea",
+        "size": 936291369,
+        "pointerSize": 134
+      }
+    }
+  ]
+}

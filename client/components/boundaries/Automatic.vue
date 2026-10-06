@@ -9,6 +9,8 @@
         <p role="status" aria-live="polite">{{ statusText }}</p>
         <p>手动拖回可回听，播放器可撤销刚才的跳过。直接与离线播放可使用已识别结果；HLS / Cast 暂不自动跳过。</p>
         <button type="button" :disabled="busy" @click="load">刷新状态</button>
+        <boundaries-llm-settings v-if="profile.canConfigureLLM" :key="accountScope" :item-id="itemId" />
+        <p v-if="profile.llmEnabled">智能标注已配置。可在下方查看转写和标注，也可通过审核页面调整起止点。</p>
         <details>
           <summary>可选：查看转写、校正本书模式</summary>
           <p>只需校正本书模式，无需每章批准。文本本身不会决定切点；仍需跨章声学与位置证据。</p>
@@ -23,6 +25,9 @@
           </article>
           <article v-for="transcript in profile.transcripts" :key="transcript.id">
             <p>{{ transcript.kind === 'intro' ? '片头窗口' : '片尾窗口' }} · {{ transcript.start.toFixed(2) }}–{{ transcript.end.toFixed(2) }} 秒</p>
+            <p v-if="!transcript.sentences.length">{{ transcript.text }}</p>
+            <p v-if="transcript.annotation">智能标注：{{ transcript.annotation.classification }} · 转写质量 {{ transcript.annotation.transcriptionQuality || '待判断' }} · {{ transcript.annotation.reason }}</p>
+            <p v-if="transcript.candidateInterval">候选范围：{{ transcript.candidateInterval.start.toFixed(2) }}–{{ transcript.candidateInterval.end.toFixed(2) }} 秒，可在审核页面调整。</p>
             <p v-for="(sentence, index) in transcript.sentences" :key="index">{{ sentence.sourceStart.toFixed(2) }}–{{ sentence.sourceEnd.toFixed(2) }}：{{ sentence.text }}</p>
             <button type="button" :disabled="busy || transcript.text.length > 500" @click="useText(transcript)">选作本书文本模式</button>
           </article>

@@ -19,8 +19,10 @@ class BoundaryManager {
     this.featureWrites = 0
     this.writes = new Map()
     this.generations = new Map()
+    this.llm = new (require('./LlmSettings').LlmSettings)(this)
     this.sourceIdentity = new (require('./SourceIdentity').SourceIdentity)(this)
-    this.automatic = new (require('./AutomaticBookManager').AutomaticBookManager)(this, options.autoAsr || { binary: process.env.ABS_BOUNDARY_ASR_BINARY, model: process.env.ABS_BOUNDARY_ASR_MODEL, ffmpeg: options.ffmpeg, language: process.env.ABS_BOUNDARY_ASR_LANGUAGE })
+    this.automatic = new (require('./AutomaticBookManager').AutomaticBookManager)(this, options.autoAsr || { binary: process.env.ABS_BOUNDARY_ASR_BINARY, model: process.env.ABS_BOUNDARY_ASR_MODEL, ffmpeg: options.ffmpeg, language: process.env.ABS_BOUNDARY_ASR_LANGUAGE,
+      tiered: process.env.ABS_BOUNDARY_FUNASR_PYTHON && process.env.ABS_BOUNDARY_FUNASR_WORKER && process.env.ABS_BOUNDARY_FUNASR_MODELS ? { python: process.env.ABS_BOUNDARY_FUNASR_PYTHON, worker: process.env.ABS_BOUNDARY_FUNASR_WORKER, modelsRoot: process.env.ABS_BOUNDARY_FUNASR_MODELS } : null })
   }
   key(itemId, episodeId) {
     return hash([itemId, episodeId || null])
@@ -46,7 +48,8 @@ class BoundaryManager {
         if (value === undefined) return
         await fs.mkdir(this.directory, { recursive: true })
         const temp = this.file(key) + '.tmp'
-        await fs.writeFile(temp, JSON.stringify(value))
+        await fs.writeFile(temp, JSON.stringify(value), { mode: 0o600 })
+        await fs.chmod(temp, 0o600)
         await fs.rename(temp, this.file(key))
       })
     this.writes.set(key, operation)
@@ -82,6 +85,10 @@ class BoundaryManager {
   async get(item, episodeId = null, priority = 10, currentTime = 0, review = false, user = null) {
     const tracks = item.getTrackList(episodeId),
       { assetRevision, duration } = await this.sourceEnvelope(tracks, currentTime, review)
+    if (!review) {
+      const manual = await this.read(this.key(item.id, episodeId))
+      if (manual?.origin === 'manual' && manual.enabled && manual.assetRevision === assetRevision) return manual
+    }
     if (!review && user) {
       const automatic = await this.automatic.manifest(item, user, episodeId, currentTime, { assetRevision, duration })
       if (automatic) return automatic
@@ -312,6 +319,8 @@ class BoundaryManager {
     this.closed = true
     this.jobs.clear()
     this.child?.kill()
+    this.automatic.tiered?.close()
+    this.llm.close()
     this.worker?.terminate()
   }
 }

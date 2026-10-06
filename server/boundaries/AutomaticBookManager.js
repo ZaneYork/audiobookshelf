@@ -12,7 +12,12 @@ class AutomaticBookManager {
     this.manager = manager
     this.options = options
     this.asr = new LocalAsr(options, manager)
+    this.tiered = options.tiered ? new (require('./TieredOutro').TieredOutro)(this, { ...options.tiered, ffmpeg: options.ffmpeg }) : null
     this.validated = new Map()
+  }
+  get configured() { return this.asr.configured || this.tiered?.configured }
+  async providerIdentity() {
+    return hash([this.asr.configured ? await this.asr.identity() : null, this.tiered?.configured ? await this.tiered.identity() : null])
   }
   key(item) {
     return 'auto-book-' + hash(item.id)
@@ -30,9 +35,11 @@ class AutomaticBookManager {
     return {
       version: 1,
       ...preference,
-      state: !this.asr.configured ? 'unavailable' : record?.state || 'idle',
+      state: !this.configured ? 'unavailable' : record?.state || 'idle',
       patternRevision: record?.patternRevision || '',
       provider: 'local',
+      canConfigureLLM: !!user?.isAdminOrUp,
+      llmEnabled: (await this.manager.llm.get()).enabled,
       patterns: (record?.patterns || []).map(({ features, ...pattern }) => pattern),
       transcripts: record?.transcripts || [],
       textPatterns: record?.textPatterns || [],
@@ -55,7 +62,7 @@ class AutomaticBookManager {
       }
       return preference
     })
-    if (preference.enabled && this.asr.configured) {
+    if (preference.enabled && this.configured) {
       const tracks = item.getTrackList(null),
         source = await this.manager.sourceEnvelope(tracks)
       this.schedule(item, null, 0, source)
@@ -76,7 +83,7 @@ class AutomaticBookManager {
     const preference = await this.preference(item, user)
     if (!preference) return null
     const empty = { version: 1, assetRevision: source.assetRevision, duration: source.duration, enabled: false, state: 'unknown', manifestRevision: hash([preference.revision, source.assetRevision]), segments: [], origin: 'automatic', automatic: { enabled: preference.enabled } }
-    if (!preference.enabled || !this.asr.configured) return empty
+    if (!preference.enabled || !this.configured) return empty
     const key = this.key(item),
       model = logicalUnits(item, episodeId),
       record = await this.manager.read(key)
@@ -107,7 +114,7 @@ class AutomaticBookManager {
       args = ['-v', 'error', '-nostdin']
     for (const part of parts) args.push('-ss', String(part.fileStart), '-t', String(part.fileEnd - part.fileStart), '-i', part.track.metadata.path)
     const filters = parts.map((_, index) => `[${index}:a]aresample=8000,aformat=sample_fmts=s16:channel_layouts=mono[a${index}]`).join(';') + ';' + parts.map((_, index) => `[a${index}]`).join('') + `concat=n=${parts.length}:v=0:a=1[out]`
-    args.push('-filter_complex', filters, '-map', '[out]', '-ar', '8000', '-ac', '1', '-f', 's16le', 'pipe:1')
+    args.push('-filter_complex', filters + `;[out]atrim=end_sample=${Math.round((range[1] - range[0]) * 8000)},asetpts=PTS-STARTPTS[bounded]`, '-map', '[bounded]', '-ar', '8000', '-ac', '1', '-f', 's16le', 'pipe:1')
     return run(this.options.ffmpeg || process.env.FFMPEG_PATH || 'ffmpeg', args, this.manager, Math.ceil((range[1] - range[0]) * 16000) + 64000, 60000)
   }
   async window(item, unit, kind, assetRevision) {
@@ -171,6 +178,7 @@ class AutomaticBookManager {
     const { input } = job,
       { item, model, assetRevision, selected, episodeId } = input,
       key = this.key(item)
+    const reviewKey = this.manager.key(item.id, episodeId), reviewGeneration = this.manager.generations.get(reviewKey) || 0
     const previous = await this.manager.read(key),
       same = previous?.assetRevision === assetRevision && previous.geometryRevision === model.geometryRevision && previous.episodeId === episodeId
     let patterns = same ? previous.patterns || [] : [],
@@ -179,14 +187,15 @@ class AutomaticBookManager {
     const reps = representatives(model.units),
       proofs = []
     for (const track of [...new Map(reps.flatMap((unit) => unit.parts).map((part) => [part.fileId, part.track])).values()]) proofs.push([String(track.ino || track.index), (await this.manager.sourceIdentity.inspect(track)).signature])
-    const proofRevision = hash(proofs)
-    const learningNeeded = previous?.policyVersion !== Robust.VERSION || !same || previous.proofRevision !== proofRevision || previous.providerModelId !== (await this.asr.identity())
+    const proofRevision = hash(proofs), initialProviderModelId = await this.providerIdentity()
+    const learningNeeded = previous?.policyVersion !== Robust.VERSION || !same || previous.proofRevision !== proofRevision || previous.providerModelId !== initialProviderModelId
     if (learningNeeded) {
       patterns = []
       transcripts = []
       segments = []
       if (reps.length >= 3)
         for (const kind of ['intro', 'outro']) {
+          if (kind === 'intro' && !this.asr.configured) continue
           const windows = []
           for (const unit of reps) {
             if (this.manager.closed) return
@@ -195,6 +204,25 @@ class AutomaticBookManager {
           const opposites = []
           for (const unit of reps) opposites.push(await this.window(item, unit, kind === 'intro' ? 'outro' : 'intro', assetRevision))
           const { pattern, negative } = await this.manager.compute('automatic-discover', { windows: windows.map(acousticWindow), opposites: opposites.map(acousticWindow), kind })
+          if (kind === 'outro' && this.tiered?.configured) {
+            const safePattern = pattern && !negative && !reps.some((unit) => pattern.supportUnitIds.includes(unit.id) && pattern.length > Math.min(30, (unit.end - unit.start) / 4)) ? pattern : null
+            if (safePattern) { safePattern.acousticVerified = true; safePattern.negative = false }
+            const support = safePattern ? reps.filter((unit) => safePattern.supportUnitIds.includes(unit.id)).slice(0, 3) : reps.slice(0, 3)
+            const result = await this.tiered.learn(item, support, windows, safePattern, assetRevision)
+            for (const stage of result.stages) transcripts.push(...stage.rows.map(({ transcript: t }) => ({ id: t.id, unitId: t.unitId, kind: t.kind, start: t.start, end: t.end, provider: t.provider, modelId: t.modelId, realInference: t.realInference, text: t.text, sentences: [], alignmentValid: t.alignmentValid, alignmentReason: t.alignmentReason, annotation: t.semanticAnnotation || null, candidateInterval: require('./LlmOutroAnnotation').candidateInterval(t) })))
+            if (safePattern) {
+              safePattern.tieredDecision = { ok: result.ok, stage: result.stage, policy: result.policy, decision: result.decision, stages: result.stages.map((value) => ({ stage: value.stage, decision: value.decision, transcriptIds: value.rows.map((row) => row.transcript.id), overlaps: value.rows.map((row) => row.overlap || null) })) }
+              safePattern.transcriptDecision = result.decision
+              safePattern.transcriptVerified = result.ok
+              safePattern.semanticVerified = result.ok
+              safePattern.contextVeto = !result.ok
+              safePattern.evidencePolicy = result.policy
+              safePattern.text = result.decision.cues?.[0]?.announcementText || ''
+              safePattern.evidenceIds = result.stages.at(-1).rows.map((row) => row.transcript.id)
+              patterns.push(safePattern)
+            }
+            continue
+          }
           if (!pattern || negative || reps.filter((unit) => pattern.supportUnitIds.includes(unit.id)).some((unit) => pattern.length > Math.min(30, (unit.end - unit.start) / 4))) {
             // Bounded real ASR still provides optional book-level text correction.
             // Text repetition alone is never an executable acoustic boundary.
@@ -273,8 +301,9 @@ class AutomaticBookManager {
       const previousProof = proofs.find(([id]) => id === String(track.ino || track.index))
       if (!previousProof || (await this.manager.sourceIdentity.inspect(track)).signature !== previousProof[1]) return
     }
-    const providerModelId = await this.asr.identity(),
+    const providerModelId = await this.providerIdentity(),
       patternRevision = hash([assetRevision, model.geometryRevision, patterns, providerModelId])
+    if (providerModelId !== initialProviderModelId) return
     await this.manager.write(key, {
       version: 1,
       policyVersion: Robust.VERSION,
@@ -291,6 +320,14 @@ class AutomaticBookManager {
       segments,
       processedIds: [...new Set([...(same && !learningNeeded ? previous.processedIds || [] : []), ...selected.map((unit) => unit.id)])]
     })
+    const finalTranscripts = [...new Map(transcripts.filter(t => t.kind === 'outro').map(t => [t.unitId,t])).values()]
+    const drafts = finalTranscripts.filter(t => t.candidateInterval).map(t => ({ id: hash([assetRevision,t.id,'llm-draft-v1']), unitId: t.unitId, kind: 'outro', start: t.candidateInterval.start, end: t.candidateInterval.end, reviewStatus: 'pending', evidence: { semanticAnnotation: t.annotation.reason, annotationId: t.id, approval: null, automaticExecutable: false } }))
+    if (drafts.length) {
+      const existing = await this.manager.read(reviewKey)
+      const merged = [...(existing?.assetRevision === assetRevision ? existing.segments || [] : [])]
+      for (const draft of drafts) if (!merged.some(s => s.id === draft.id || s.start < draft.end && draft.start < s.end)) merged.push(draft)
+      await this.manager.commitDetector({ key: reviewKey, generation: reviewGeneration, allowManualMerge: true }, { version: 1, assetRevision, duration: input.duration, enabled: existing?.assetRevision === assetRevision ? !!existing.enabled : false, state: 'review', manifestRevision: hash(merged), segments: merged, origin: 'detector' })
+    }
     this.validated.set(key, { revision: patternRevision, until: Date.now() + 30000 })
     if (this.validated.size > 128) this.validated.delete(this.validated.keys().next().value)
   }
