@@ -98,6 +98,10 @@ describe('Production semantic manifest without repeated template or manual appro
     const f=await fixture(1,'body')
     try {await f.manager.automatic.process(f.job);assert.equal((await f.manager.get(f.item,null,0,0,false,f.user)).segments.length,0);assert.equal(f.calls.length,1)}finally{await f.close()}
   })
+  it('reports a missing annotation as pending evidence without calling it poor transcription', async () => {
+    const f=await fixture()
+    try {f.manager.automatic.tiered.options.semanticJudge=async()=>{throw Error('Semantic service unavailable')};await f.manager.automatic.process(f.job);const record=await f.manager.read(f.manager.automatic.key(f.item));assert.equal(record.semantics[0].reason,'semantic-annotation-unavailable');assert.equal(record.semantics[0].retryable,true);assert.equal(f.calls.length,1);assert.equal(record.segments.length,0)}finally{await f.close()}
+  })
   it('does not commit if the selected source changes during confirmation', async () => {
     const f=await fixture()
     try {const original=f.manager.automatic.tiered.provider.transcribe;f.manager.automatic.tiered.provider.transcribe=async(...args)=>{const result=await original(...args);if(f.calls.length===2)f.changeSource();return result};await f.manager.automatic.process(f.job);assert.equal(await f.manager.read(f.manager.automatic.key(f.item)),null)}finally{await f.close()}

@@ -53,6 +53,7 @@ class TieredOutro {
         const range = Budget.plan(unit, 'outro'), transcript = await this.annotate({ ...await this.transcript(item, unit, range, assetRevision, stage), bookId: item.id }, context)
         const row = { unit, range, transcript, transcriptionStage: stage }; stages.push({ stage, transcript })
         if (!transcript.alignmentValid || ['low', 'uncertain'].includes(transcript.semanticAnnotation?.transcriptionQuality)) continue
+        if (!transcript.semanticAnnotation?.verifiedInputId) return { ok: false, reason: 'semantic-annotation-unavailable', retryable: true, stages }
         const c = Policy.cue(transcript)
         if (!c.ok) return { ok: false, reason: c.reason, retryable: !transcript.semanticAnnotation?.verifiedInputId, stages }
         const confirmed = await this.confirm(item, row, assetRevision, context)
