@@ -1,19 +1,6 @@
 const { normalize, semantic } = require('./AutomaticPolicy')
 const { hash } = require('./contract')
-// Canonicalization is for repeated-text evidence only, never a timestamp/seek.
-const traditional = [...'歡聽馬團聯劇書聲為閱間謝錄來這見後國風員無說節集體學'].reduce((map, char, index) => ({ ...map, [char]: [...'欢听马团联剧书声为阅间谢录来这见后国风员无说节集体学'][index] }), {})
-function canonical(text) {
-  return normalize(text.replace(/[歡聽馬團聯劇書聲為閱間謝錄來這見後國風員無說節集體學]/gu, (char) => traditional[char]))
-}
-function distance(a, b) {
-  let previous = Array.from({ length: b.length + 1 }, (_, index) => index)
-  for (let i = 0; i < a.length; i++) {
-    const row = [i + 1]
-    for (let j = 0; j < b.length; j++) row.push(Math.min(row[j] + 1, previous[j + 1] + 1, previous[j] + (a[i] === b[j] ? 0 : 1)))
-    previous = row
-  }
-  return previous[b.length]
-}
+const { canonical, distance } = require('./TextNormalization')
 function clusters(transcripts) {
   const proposals = []
   for (const transcript of transcripts.slice(0, 10)) {

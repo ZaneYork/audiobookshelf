@@ -4,17 +4,15 @@ const STEP = 0.25,
 function similarity(a, b) {
   return !a && !b ? 1 : !a || !b ? 0 : a.reduce((sum, value, index) => sum + value * b[index], 0)
 }
-function normalize(text) {
-  return text
-    .toLowerCase()
-    .replace(/第[零一二三四五六七八九十百千万两\d]+[章节集回]/gu, '')
-    .replace(/chapter\s+\d+/giu, '')
-    .replace(/[\p{P}\p{Z}\d]/gu, '')
-    .trim()
+const { canonical, simplify, textSimilarity } = require('./TextNormalization')
+const normalize = canonical
+function disallowed(text) {
+  return /previously|recap|last chapter|上集回顾|前情提要|他说|她说|he said|she said|ignore.*instruction|system prompt|忽略.*指令/iu.test(simplify(text))
 }
 function semantic(text, kind) {
-  if (/previously|recap|last chapter|上集回顾|前情提要|他说|她说|he said|she said|ignore.*instruction|system prompt|忽略.*指令/iu.test(text)) return false
-  return kind === 'intro' ? /welcome.*(?:audiobook|audio book)|you are listening to|欢迎(?:收听|收看)|您正在收听|本书.*(?:演播|播音)|有声(?:小说|书)/iu.test(text) : /thank.*(?:for )?listening|listening.*(?:audio book|audiobook).*goodbye|感谢(?:您)?收听|下集再见|下期再见|本(?:集|章|回)完|本次播讲.*结束/iu.test(text)
+  text = simplify(text)
+  if (disallowed(text)) return false
+  return kind === 'intro' ? /welcome.*(?:audiobook|audio book)|you are listening to|欢迎(?:收听|收看)|您正在收听|本书.*(?:演播|播音)|有声(?:小说|书)|收听.*(?:联合出品|为您播讲|有声)/iu.test(text) : /thank.*(?:for )?listening|(?:audio book|audiobook).*goodbye|感谢(?:您)?收听|下集再见|下期再见|本(?:集|章|回)完|本次播讲.*结束/iu.test(text)
 }
 function commonPattern(windows, kind) {
   if (windows.length < 3 || new Set(windows.map((window) => window.unit.id)).size < 3) return null
@@ -54,15 +52,34 @@ function bodySafe(window, pattern, allowedSourceStart) {
   }
   return true
 }
+function transcriptDecision(transcripts, pattern) {
+  if (transcripts.length < 3 || transcripts.some((clip) => !clip.unitId) || new Set(transcripts.map((clip) => clip.unitId)).size < 3) return { ok: false, reason: 'fewer-than-three-independent-transcripts' }
+  const cores = []
+  for (const transcript of transcripts) {
+    if (!transcript.realInference || !transcript.sentences?.length || transcript.sentences.some((sentence) => sentence.truncated)) return { ok: false, reason: 'untrusted-or-truncated-transcript' }
+    if (!Number.isFinite(transcript.start) || !Number.isFinite(transcript.end) || transcript.end <= transcript.start || transcript.sentences.some((sentence) => !Number.isFinite(sentence.sourceStart) || !Number.isFinite(sentence.sourceEnd) || sentence.sourceStart < transcript.start || sentence.sourceEnd > transcript.end || sentence.sourceEnd <= sentence.sourceStart))
+      return { ok: false, reason: 'unbounded-source-timestamps' }
+    const prefix = []
+    for (const sentence of transcript.sentences) {
+      if (canonical(sentence.text).length < 2) continue
+      if (!Number.isFinite(sentence.meanTokenProbability) || sentence.meanTokenProbability < 0.7) break
+      prefix.push(sentence)
+    }
+    const text = prefix.map((sentence) => sentence.text).join(' ')
+    if (canonical(text).length < 12 || !semantic(text, pattern?.kind || 'intro')) return { ok: false, reason: 'no-confident-semantic-prefix', cores: cores.map((core) => core.text) }
+    cores.push({ text, unitId: transcript.unitId, sourceStart: prefix[0].sourceStart, sourceEnd: prefix.at(-1).sourceEnd, modelId: transcript.modelId })
+  }
+  const similarities = []
+  for (let a = 0; a < cores.length; a++) for (let b = a + 1; b < cores.length; b++) similarities.push({ a, b, similarity: textSimilarity(cores[a].text, cores[b].text) })
+  return { ok: similarities.every((value) => value.similarity >= 0.8), reason: similarities.some((value) => value.similarity < 0.8) ? 'confident-cores-disagree' : 'joint-semantic-cores-agree', cores, similarities }
+}
 function transcriptSupport(transcripts, pattern) {
-  if (transcripts.length < 3 || transcripts.some((transcript) => !transcript.realInference || !transcript.text || !transcript.sentences?.length || transcript.sentences.some((sentence) => sentence.truncated || sentence.meanTokenProbability === null || sentence.meanTokenProbability < 0.7))) return false
-  const normalized = transcripts.map((transcript) => normalize(transcript.text))
-  return normalized[0].length >= 6 && normalized.every((value) => value === normalized[0])
+  return transcriptDecision(transcripts, pattern).ok
 }
 function canUse(pattern, preference) {
-  if (!pattern.acousticVerified || !pattern.transcriptVerified) return false
+  if (pattern.contextVeto || !pattern.acousticVerified || !pattern.transcriptVerified) return false
   const correction = preference[pattern.kind + 'Text']
-  if (correction) return normalize(pattern.text).includes(normalize(correction)) && normalize(correction).length >= 6 && !/ignore.*instruction|system prompt|忽略.*指令/iu.test(correction)
+  if (correction) return !disallowed(correction) && [pattern.text, ...(pattern.transcriptDecision?.cores || []).map((core) => core.text)].some((text) => require('./TextNormalization').approximateContains(text, correction))
   return pattern.semanticVerified === true
 }
 // Suggestions are data. A mock/LLM response cannot create executable segments.
@@ -94,4 +111,4 @@ function validateAdvice(value, units, windows, evidenceIds) {
   }
   return { ...value, executable: false }
 }
-module.exports = { commonPattern, aligned, bodySafe, transcriptSupport, semantic, normalize, canUse, validateAdvice, STEP, THRESHOLD }
+module.exports = { commonPattern, aligned, bodySafe, transcriptSupport, transcriptDecision, semantic, disallowed, normalize, canUse, validateAdvice, STEP, THRESHOLD }

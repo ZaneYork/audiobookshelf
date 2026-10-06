@@ -3,7 +3,10 @@ const { hash } = require('./contract')
 const { logicalUnits, sourceParts, representatives } = require('./LogicalUnits')
 const Budget = require('./WindowBudget')
 const Policy = require('./AutomaticPolicy')
+const Robust = require('./RobustPatterns')
 const { LocalAsr, run } = require('./LocalAsr')
+// Send bounded acoustic data only; the worker does not need source paths/media.
+const acousticWindow = ({ unit, features, range }) => ({ unit: { id: unit.id, start: unit.start, end: unit.end }, features, range })
 class AutomaticBookManager {
   constructor(manager, options = {}) {
     this.manager = manager
@@ -90,7 +93,7 @@ class AutomaticBookManager {
     const usable = (record.patterns || []).filter((pattern) => Policy.canUse(pattern, preference))
     const patternIds = new Set(usable.map((pattern) => pattern.id))
     const segments = (record.segments || []).filter((segment) => patternIds.has(segment.evidence.patternId)).map((segment) => ({ ...segment, reviewStatus: 'approved', evidence: { ...segment.evidence, approval: 'automatic-book-policy', personalCorrection: !!preference[segment.kind + 'Text'] } }))
-    return { ...empty, state: segments.length ? 'ready' : 'unknown', enabled: segments.length > 0, segments, manifestRevision: hash([source.assetRevision, record.patternRevision, preference.revision, segments]), automatic: { enabled: true, patternRevision: record.patternRevision, evidencePolicy: 'joint-book-v2' } }
+    return { ...empty, state: segments.length ? 'ready' : 'unknown', enabled: segments.length > 0, segments, manifestRevision: hash([source.assetRevision, record.patternRevision, preference.revision, segments]), automatic: { enabled: true, patternRevision: record.patternRevision, evidencePolicy: Robust.VERSION } }
   }
   async charge(item, unit, kind, range, asr = false) {
     await this.manager.transact('auto-budget-' + hash(item.id), (latest) => {
@@ -111,22 +114,22 @@ class AutomaticBookManager {
     const proofs = []
     for (const part of unit.parts) proofs.push([part.fileId, (await this.manager.sourceIdentity.inspect(part.track)).signature])
     const range = Budget.plan(unit, kind),
-      key = 'features-' + hash([assetRevision, proofs, unit.id, kind, range, 'auto-pcm8k-v1'])
+      key = 'features-' + hash([assetRevision, proofs, unit.id, kind, range, 'auto-mel40-v1'])
     const cached = await this.manager.read(key)
-    if (cached) return { unit, kind, range, features: cached.features }
+    if (cached) return { unit, kind, range, ...cached }
     await this.charge(item, unit, kind, range)
     const pcm = await this.pcm(unit, range),
       buffer = Uint8Array.from(pcm).buffer
-    const features = await this.manager.compute('fingerprint', { buffer }, [buffer])
-    await this.manager.write(key, { features })
+    const spectral = await this.manager.compute('spectral', { buffer }, [buffer])
+    await this.manager.write(key, spectral)
     if (++this.manager.featureWrites % 64 === 0) await this.manager.pruneFeatures()
-    return { unit, kind, range, features }
+    return { unit, kind, range, ...spectral }
   }
   async transcript(item, unit, kind, range, assetRevision) {
     const proofs = []
     for (const part of unit.parts) proofs.push([part.fileId, (await this.manager.sourceIdentity.inspect(part.track)).signature])
     const modelId = await this.asr.identity(),
-      key = 'auto-asr-' + hash([assetRevision, proofs, unit.id, range, modelId])
+      key = 'auto-asr-' + hash([assetRevision, proofs, unit.id, range, modelId, 'source-token-clip-v2'])
     const cached = await this.manager.read(key)
     if (cached) return cached
     const rangesKey = 'auto-asr-ranges-' + hash([assetRevision, proofs, unit.id, modelId]),
@@ -144,8 +147,21 @@ class AutomaticBookManager {
       await this.manager.write(rangesKey, completed)
     }
     const sentences = completed
-      .flatMap((clip) => clip.sentences.map((sentence) => ({ ...sentence, start: clip.start + sentence.start - range[0], end: clip.start + sentence.end - range[0], sourceStart: clip.start + sentence.start, sourceEnd: clip.start + sentence.end, words: sentence.words.map((word) => ({ ...word, start: clip.start + word.start - range[0], end: clip.start + word.end - range[0] })) })))
-      .filter((sentence) => sentence.sourceStart >= range[0] && sentence.sourceEnd <= range[1])
+      .flatMap((clip) =>
+        clip.sentences.flatMap((sentence) => {
+          if (sentence.truncated) return []
+          const sourceStart = clip.start + sentence.start,
+            sourceEnd = clip.start + sentence.end
+          if (sourceEnd <= range[0] || sourceStart >= range[1]) return []
+          const words = sentence.words.map((word) => ({ ...word, start: clip.start + word.start - range[0], end: clip.start + word.end - range[0], sourceStart: clip.start + word.start, sourceEnd: clip.start + word.end }))
+          if (sourceStart >= range[0] && sourceEnd <= range[1]) return [{ ...sentence, start: sourceStart - range[0], end: sourceEnd - range[0], sourceStart, sourceEnd, words }]
+          const selected = words.filter((word) => word.sourceStart >= range[0] && word.sourceEnd <= range[1])
+          const text = selected.map((word) => word.text).join(''),
+            probabilities = selected.map((word) => word.probability).filter(Number.isFinite)
+          if (require('./TextNormalization').canonical(text).length < 6 || probabilities.length < 3) return []
+          return [{ text, start: selected[0].start, end: selected[selected.length - 1].end, sourceStart: selected[0].sourceStart, sourceEnd: selected[selected.length - 1].sourceEnd, words: selected, partial: true, timestampSource: 'model-token', meanTokenProbability: probabilities.reduce((a, b) => a + b, 0) / probabilities.length }]
+        })
+      )
       .sort((a, b) => a.sourceStart - b.sourceStart)
     const result = { provider: 'whisper.cpp-local', realInference: completed.every((clip) => clip.realInference), modelId, text: sentences.map((sentence) => sentence.text).join(' '), sentences, id: key, unitId: unit.id, unitKind: unit.kind, kind, start: range[0], end: range[1] }
     await this.manager.write(key, result)
@@ -164,43 +180,70 @@ class AutomaticBookManager {
       proofs = []
     for (const track of [...new Map(reps.flatMap((unit) => unit.parts).map((part) => [part.fileId, part.track])).values()]) proofs.push([String(track.ino || track.index), (await this.manager.sourceIdentity.inspect(track)).signature])
     const proofRevision = hash(proofs)
-    const learningNeeded = previous?.policyVersion !== 'joint-book-v2' || !same || previous.proofRevision !== proofRevision || previous.providerModelId !== (await this.asr.identity())
+    const learningNeeded = previous?.policyVersion !== Robust.VERSION || !same || previous.proofRevision !== proofRevision || previous.providerModelId !== (await this.asr.identity())
     if (learningNeeded) {
       patterns = []
       transcripts = []
       segments = []
-      if (reps.length >= 5)
+      if (reps.length >= 3)
         for (const kind of ['intro', 'outro']) {
           const windows = []
           for (const unit of reps) {
             if (this.manager.closed) return
             windows.push(await this.window(item, unit, kind, assetRevision))
           }
-          const pattern = Policy.commonPattern(windows.slice(0, 3), kind)
-          let negative = false
-          if (pattern)
-            for (const unit of reps) {
-              const opposite = await this.window(item, unit, kind === 'intro' ? 'outro' : 'intro', assetRevision)
-              if (!Policy.bodySafe(opposite, pattern, kind === 'intro' ? unit.start : unit.end - pattern.length)) negative = true
-            }
-          if (!pattern || negative || windows.some((window) => !Policy.aligned(window, pattern)) || reps.some((unit) => pattern.length > Math.min(30, (unit.end - unit.start) / 4))) {
+          const opposites = []
+          for (const unit of reps) opposites.push(await this.window(item, unit, kind === 'intro' ? 'outro' : 'intro', assetRevision))
+          const { pattern, negative } = await this.manager.compute('automatic-discover', { windows: windows.map(acousticWindow), opposites: opposites.map(acousticWindow), kind })
+          if (!pattern || negative || reps.filter((unit) => pattern.supportUnitIds.includes(unit.id)).some((unit) => pattern.length > Math.min(30, (unit.end - unit.start) / 4))) {
             // Bounded real ASR still provides optional book-level text correction.
             // Text repetition alone is never an executable acoustic boundary.
             for (const unit of reps.slice(0, 3)) transcripts.push(await this.transcript(item, unit, kind, Budget.plan(unit, kind), assetRevision))
             continue
           }
-          const evidence = []
-          for (const unit of reps.slice(0, 3)) {
-            const range = kind === 'intro' ? [unit.start, unit.start + pattern.length] : [unit.end - pattern.length, unit.end]
-            evidence.push(await this.transcript(item, unit, kind, range, assetRevision))
+          const evidence = [],
+            context = []
+          const support = reps.filter((unit) => pattern.supportUnitIds.includes(unit.id)).slice(0, 3)
+          for (const unit of support) {
+            const match = Robust.matchEdge(
+              windows.find((window) => window.unit.id === unit.id),
+              pattern
+            )
+            const range = kind === 'intro' ? [match.start, Math.min(unit.start + 60, match.end + 2)] : [Math.max(unit.end - 60, match.start - 2), unit.end]
+            context.push(await this.transcript(item, unit, kind, range, assetRevision))
           }
-          transcripts.push(...evidence)
+          if (kind === 'intro') {
+            const barriers = context
+              .map((clip, index) => {
+                const barrier = require('./TextNormalization').chapterBarrier(clip)
+                return barrier === null ? null : barrier - support[index].start
+              })
+              .filter(Number.isFinite)
+            if (barriers.length) {
+              const safeLength = Math.min(pattern.length, Math.floor((Math.min(...barriers) - 0.3) / Robust.STEP) * Robust.STEP)
+              if (safeLength < 3) continue
+              pattern.features = pattern.features.slice(0, Math.floor(safeLength / Robust.STEP))
+              pattern.length = pattern.features.length * Robust.STEP
+              pattern.id = hash([pattern.kind, pattern.features, Robust.VERSION])
+              pattern.cutBasis = 'acoustic-transition-and-earliest-model-chapter-marker'
+            } else pattern.cutBasis = 'acoustic-transition-with-200ms-margin'
+          }
+          for (const unit of support) {
+            const match = Robust.matchEdge(
+              windows.find((window) => window.unit.id === unit.id),
+              pattern
+            )
+            if (!match) continue
+            evidence.push(await this.transcript(item, unit, kind, [match.start, kind === 'outro' ? unit.end : match.end], assetRevision))
+          }
+          transcripts.push(...context, ...evidence)
+          pattern.contextVeto = context.some((clip) => Policy.disallowed(clip.text))
           pattern.acousticVerified = true
-          pattern.transcriptVerified = Policy.transcriptSupport(evidence, pattern)
+          pattern.transcriptDecision = Policy.transcriptDecision(evidence, pattern)
+          pattern.transcriptVerified = pattern.transcriptDecision.ok
           pattern.text = evidence[0]?.text || ''
           pattern.semanticVerified = evidence.every((transcript) => Policy.semantic(transcript.text, kind))
           pattern.evidenceIds = evidence.map((transcript) => transcript.id)
-          pattern.holdoutUnitIds = reps.slice(3).map((unit) => unit.id)
           patterns.push(pattern)
         }
     }
@@ -208,14 +251,15 @@ class AutomaticBookManager {
       for (const pattern of patterns) {
         const window = await this.window(item, unit, pattern.kind, assetRevision),
           opposite = await this.window(item, unit, pattern.kind === 'intro' ? 'outro' : 'intro', assetRevision)
-        if (!Policy.aligned(window, pattern)) continue
+        const match = await this.manager.compute('automatic-match', { window: acousticWindow(window), opposite: acousticWindow(opposite), pattern })
+        if (!match) continue
         // An anchored match at the opposite edge or repeated body occurrence vetoes.
-        const start = pattern.kind === 'intro' ? unit.start : unit.end - pattern.length,
-          end = start + pattern.length
-        if (!Policy.bodySafe(opposite, pattern, start)) continue
+        const start = match.start,
+          end = pattern.kind === 'outro' ? unit.end : match.end
         if (start < unit.start || end > unit.end || unit.end - unit.start - pattern.length < 10) continue
         const id = hash([assetRevision, unit.id, pattern.id, start, end])
-        if (!segments.some((segment) => segment.id === id) && segments.length < 10000) segments.push({ id, start, end, kind: pattern.kind, reviewStatus: 'pending', unitId: unit.id, unitVersion: unit.version, evidence: { patternId: pattern.id, detectorVersion: 'joint-book-v2', support: 3, holdouts: 2, anchored: true, bodyWindowNegative: true } })
+        if (!segments.some((segment) => segment.id === id) && segments.length < 10000)
+          segments.push({ id, start, end, kind: pattern.kind, reviewStatus: 'pending', unitId: unit.id, unitVersion: unit.version, evidence: { patternId: pattern.id, detectorVersion: Robust.VERSION, support: pattern.supportUnitIds.length, holdouts: pattern.holdoutUnitIds.length, anchored: true, bodyWindowNegative: true } })
       }
     for (const request of input.expansions || []) {
       const unit = reps.find((unit) => unit.id === request.unitId)
@@ -233,8 +277,8 @@ class AutomaticBookManager {
       patternRevision = hash([assetRevision, model.geometryRevision, patterns, providerModelId])
     await this.manager.write(key, {
       version: 1,
-      policyVersion: 'joint-book-v2',
-      state: patterns.some((pattern) => pattern.semanticVerified && pattern.transcriptVerified) ? 'reliable-patterns' : reps.length < 5 ? 'insufficient-distinct-units' : 'insufficient-evidence',
+      policyVersion: Robust.VERSION,
+      state: patterns.some((pattern) => !pattern.contextVeto && pattern.semanticVerified && pattern.transcriptVerified) ? 'reliable-patterns' : reps.length < 3 ? 'insufficient-distinct-units' : 'insufficient-evidence',
       assetRevision,
       geometryRevision: model.geometryRevision,
       episodeId,
