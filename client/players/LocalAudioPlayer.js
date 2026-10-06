@@ -118,7 +118,7 @@ export default class LocalAudioPlayer extends EventEmitter {
   }
   evtTimeupdate() {
     this.refreshBoundaries()
-    if (!this.isHlsTranscode && !this.player.seeking && !this.boundaryPending) {
+    if (!this.automaticDisabled && !this.isHlsTranscode && !this.player.seeking && !this.boundaryPending) {
       const action = this.boundaryPolicy?.action(this.getCurrentTime(), !this.player.paused, this.ctx.sleepTimerSet)
       if (action?.complete) this.completeBoundary(action)
       else if (action) {
@@ -140,6 +140,8 @@ export default class LocalAudioPlayer extends EventEmitter {
 
   setBoundarySession(session) {
     this.boundarySession = session
+    this.automaticDisabled = false
+    this.boundaryGeneration = (this.boundaryGeneration || 0) + 1
     this.manifestRefreshAt = 0
     this.ctx.lastBoundarySkip = null
     this.boundaryPending = null
@@ -148,14 +150,24 @@ export default class LocalAudioPlayer extends EventEmitter {
     if (Number.isFinite(session.skipManualReplayTime)) this.boundaryPolicy.manualSeek(session.skipManualReplayTime)
   }
 
+  async applyAutomaticBoundarySetting({ itemId, enabled, userId }) {
+    if (this.boundarySession?.libraryItemId !== itemId || this.boundarySession?.userId && this.boundarySession.userId !== userId) return
+    this.boundaryGeneration = (this.boundaryGeneration || 0) + 1
+    this.automaticDisabled = !enabled
+    this.boundaryPending = null
+    this.manifestRefreshAt = 0
+    if (enabled) await this.refreshBoundaries()
+  }
+
   async refreshBoundaries() {
     const session = this.boundarySession
-    if (!session || this.manifestRefreshing || Date.now() < (this.manifestRefreshAt || 0)) return
+    if (!session || this.automaticDisabled || this.manifestRefreshing || Date.now() < (this.manifestRefreshAt || 0)) return
+    const generation = this.boundaryGeneration || 0
     this.manifestRefreshing = true; this.manifestRefreshAt = Date.now() + 30000
     try {
       const episode = session.episodeId ? `&episode=${session.episodeId}` : ''
       const manifest = await this.ctx.$axios.$get(`/api/items/${session.libraryItemId}/boundaries?currentTime=${this.getCurrentTime()}${episode}`)
-      if (this.boundarySession?.id === session.id && !this.boundaryPending) this.boundaryPolicy = this.boundaryPolicy.updated(manifest)
+      if (!this.automaticDisabled && generation === (this.boundaryGeneration || 0) && this.boundarySession?.id === session.id && !this.boundaryPending) this.boundaryPolicy = this.boundaryPolicy.updated(manifest)
     } catch { /* Analysis never gates playback. */ }
     finally { this.manifestRefreshing = false }
   }

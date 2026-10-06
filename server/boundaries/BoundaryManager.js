@@ -20,6 +20,7 @@ class BoundaryManager {
     this.writes = new Map()
     this.generations = new Map()
     this.sourceIdentity = new (require('./SourceIdentity').SourceIdentity)(this)
+    this.automatic = new (require('./AutomaticBookManager').AutomaticBookManager)(this, options.autoAsr || { binary: process.env.ABS_BOUNDARY_ASR_BINARY, model: process.env.ABS_BOUNDARY_ASR_MODEL, ffmpeg: options.ffmpeg, language: process.env.ABS_BOUNDARY_ASR_LANGUAGE })
   }
   key(itemId, episodeId) {
     return hash([itemId, episodeId || null])
@@ -78,9 +79,13 @@ class BoundaryManager {
     return { assetRevision: revision(tracks), duration: tracks.reduce((sum, t) => sum + t.duration, 0) }
   }
   async sourceEnvelope(tracks, currentTime = 0, all = false) { return this.sourceIdentity.envelope(tracks, currentTime, all) }
-  async get(item, episodeId = null, priority = 10, currentTime = 0, review = false) {
+  async get(item, episodeId = null, priority = 10, currentTime = 0, review = false, user = null) {
     const tracks = item.getTrackList(episodeId),
       { assetRevision, duration } = await this.sourceEnvelope(tracks, currentTime, review)
+    if (!review && user) {
+      const automatic = await this.automatic.manifest(item, user, episodeId, currentTime, { assetRevision, duration })
+      if (automatic) return automatic
+    }
     const key = this.key(item.id, episodeId)
     const record = await this.read(key)
     const templates = (await this.read('templates-' + hash(item.id))) || []
@@ -134,8 +139,18 @@ class BoundaryManager {
     return { state: 'pending', templateId: id }
   }
   enqueue(key, input, priority) {
+    const queued = this.jobs.get(key)
+    if (input.automatic && queued?.input.automatic && queued.input.assetRevision === input.assetRevision && queued.input.templateRevision === input.templateRevision) {
+      const expansions = new Map()
+      for (const request of [...(queued.input.expansions || []), ...(input.expansions || [])]) {
+        const id = request.unitId + ':' + request.kind
+        if (!expansions.has(id) || expansions.get(id).seconds < request.seconds) expansions.set(id, request)
+      }
+      input = { ...input, expansions: [...expansions.values()].slice(0, 10) }
+      input.requestIds = [...(input.requestIds || []), ...input.expansions.map(request => hash(request))]
+    }
     const currentId = input.tracks?.find((t) => input.currentTime >= t.startOffset && input.currentTime < t.startOffset + t.duration)?.ino
-    const signature = hash([input.assetRevision, input.templateRevision, currentId, input.template?.id])
+    const signature = hash([input.assetRevision, input.templateRevision, currentId, input.template?.id, input.requestIds])
     if (this.activeJob?.key === key && this.activeJob.signature === signature) return
     const old = this.jobs.get(key)
     if (!old && this.jobs.size >= (this.options.maxQueuedJobs || 64)) throw Error('Boundary queue capacity exceeded')
@@ -152,8 +167,9 @@ class BoundaryManager {
         this.activeJob = job
         try {
           await this.analyze(job)
-        } catch {
-          if (!job.input.template) await this.commitDetector(job, { version: 1, state: 'error', enabled: false, assetRevision: job.input.assetRevision, duration: job.input.duration, segments: [], manifestRevision: '' })
+        } catch (error) {
+          if (job.input.automatic) await this.automatic.failure(job, error)
+          else if (!job.input.template) await this.commitDetector(job, { version: 1, state: 'error', enabled: false, assetRevision: job.input.assetRevision, duration: job.input.duration, segments: [], manifestRevision: '' })
         }
         this.activeJob = null
         // Yield to playback/API work between jobs; one decoder at a time, low OS priority.
@@ -234,6 +250,7 @@ class BoundaryManager {
     return { start, features }
   }
   async analyze(job) {
+    if (job.input.automatic) return this.automatic.process(job)
     const { input, key } = job
     if (input.template) {
       const { features } = await this.decode(input.track, input.template.kind, { start: input.start, duration: input.duration })

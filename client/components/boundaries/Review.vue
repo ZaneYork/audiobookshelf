@@ -2,7 +2,7 @@
   <section v-if="canManage" class="boundary-review" aria-label="Intro and outro review">
     <button type="button" :aria-expanded="open" @click="toggle">Review intro / outro skips</button>
     <div v-if="open">
-      <p>Candidates need listening and approval. Chapter gaps are never treated as skips.</p>
+      <p>Advanced manual overrides. Automatic book mode does not require reviewing every track. Chapter gaps are never treated as skips.</p>
       <p role="status" aria-live="polite">{{ message }}</p>
       <p v-if="error" role="alert">{{ error }}</p>
       <button type="button" :disabled="busy" @click="reload">Reload candidates</button>

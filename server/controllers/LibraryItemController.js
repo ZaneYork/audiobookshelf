@@ -72,9 +72,25 @@ class LibraryItemController {
     if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
     if (req.query.review === '1' && (!req.user.isAdminOrUp || !req.user.canUpdate)) return res.sendStatus(403)
     try {
-      const manifest = await require('../boundaries/BoundaryManager').getBoundaryManager().get(req.libraryItem, episodeId, 0, Number(req.query.currentTime) || 0, req.query.review === '1')
+      const manifest = await require('../boundaries/BoundaryManager').getBoundaryManager().get(req.libraryItem, episodeId, 0, Number(req.query.currentTime) || 0, req.query.review === '1', req.user)
       res.json({ ...manifest, analysisEnabled: require('../boundaries/BoundaryManager').getBoundaryManager().options.enabled === true, sourceFiles: req.libraryItem.getTrackList(episodeId).map(t => ({ ...(req.query.review === '1' ? { fileId: String(t.ino || t.index) } : {}), filename: t.metadata?.filename || '', size: t.metadata?.size || 0, startOffset: t.startOffset, duration: t.duration, mtimeMs: t.metadata?.mtimeMs ?? null })) })
     } catch { res.status(503).json({ state: 'error', enabled: false, segments: [] }) }
+  }
+
+  async getAutomaticBoundaries(req, res) {
+    try { res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().automatic.profile(req.libraryItem, req.user)) }
+    catch { res.status(503).json({ state: 'unavailable', enabled: false }) }
+  }
+
+  async putAutomaticBoundaries(req, res) {
+    // Every authorized listener changes only their own setting for this book.
+    try { res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().automatic.setPreference(req.libraryItem, req.user, req.body)) }
+    catch (error) { res.status(error.status || 400).json({ error: error.status === 409 ? 'Setting changed; reload' : 'Invalid personal book setting' }) }
+  }
+
+  async automaticAdvice(req, res) {
+    try { res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().automatic.advice(req.libraryItem)) }
+    catch { res.status(400).json({ state: 'invalid-suggestion', executable: false }) }
   }
 
   async addBoundaryTemplate(req, res) {

@@ -543,6 +543,9 @@ export default {
       if (!isNaN(this.syncFailedToast)) this.$toast.dismiss(this.syncFailedToast)
       this.syncFailedToast = this.$toast(this.$strings.ToastProgressIsNotBeingSynced, { timeout: false, type: 'error' })
     },
+    automaticBoundarySettingChanged(value) {
+      this.playerHandler?.player?.applyAutomaticBoundarySetting?.(value)
+    },
     sessionClosedEvent(sessionId) {
       if (this.playerHandler.currentSessionId === sessionId) {
         console.log('sessionClosedEvent closing current session', sessionId)
@@ -552,6 +555,7 @@ export default {
     }
   },
   mounted() {
+    this.$eventBus.$on('automatic-boundaries-changed', this.automaticBoundarySettingChanged)
     this.$eventBus.$on('cast-session-active', this.castSessionActive)
     this.$eventBus.$on('playback-seek', this.seek)
     this.$eventBus.$on('playback-time-update', this.playbackTimeUpdate)
@@ -560,6 +564,7 @@ export default {
     this.$eventBus.$on('pause-item', this.pauseItem)
   },
   beforeDestroy() {
+    this.$eventBus.$off('automatic-boundaries-changed', this.automaticBoundarySettingChanged)
     this.$eventBus.$off('cast-session-active', this.castSessionActive)
     this.$eventBus.$off('playback-seek', this.seek)
     this.$eventBus.$off('playback-time-update', this.playbackTimeUpdate)

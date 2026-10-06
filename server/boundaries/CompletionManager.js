@@ -27,7 +27,7 @@ class CompletionManager {
     const episode = nextEpisode(item.media.podcastEpisodes || [], episodeId, id => finished.has(id))
     if (!episode) return null
     // Current and next are separate source timelines and sessions. Cache lookup/enqueue only.
-    const manifest = await getBoundaryManager().get(item, episode.id, 0, 0)
+    const manifest = await getBoundaryManager().get(item, episode.id, 0, 0, false, user)
     return { libraryItemId: item.id, episodeId: episode.id, assetRevision: manifest.assetRevision, duration: manifest.duration,
       skipManifest: manifest, audioTracks: item.getTrackList(episode.id) }
   }
@@ -56,7 +56,7 @@ class CompletionManager {
         return { receipt: this.receipt(existing), progress: existing.after, next: await this.optionalNext(user, item, session.episodeId) }
       }
       const item = await this.source(user, session.libraryItemId, session.episodeId)
-      const manifest = await getBoundaryManager().get(item, session.episodeId, 0, input.from)
+      const manifest = await getBoundaryManager().get(item, session.episodeId, 0, input.from, false, user)
       const assetRevision = manifest.assetRevision
       if (input.assetRevision !== assetRevision || input.manifestRevision !== manifest.manifestRevision || !manifest.enabled || manifest.state !== 'ready') fail(409, 'Boundary revision changed')
       const approved = manifest.segments.filter(s => s.reviewStatus === 'approved').sort((a,b) => a.start - b.start)
