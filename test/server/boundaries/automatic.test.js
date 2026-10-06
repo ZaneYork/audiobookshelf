@@ -75,6 +75,9 @@ describe('Book automatic boundaries: logical windows and persistent budget', () 
   })
   it('subtracts overlapping ranges instead of physically retranscribing short windows', async () => {
     assert.deepEqual(Budget.uncovered([30, 90], [[0, 60]]), [[60, 90]])
+    // Actual AAC book-offset subtraction previously scheduled an empty ASR.
+    assert.deepEqual(Budget.uncovered([2200, 2224.17501], [[2164.1750099999995, 2224.1750099999995]]), [])
+    assert.deepEqual(Budget.uncovered([60, 90], [[0, 89.999]]), [[89.999, 90]])
     const directory = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-auto-budget-')),
       manager = new BoundaryManager(directory),
       book = item([{ start: 0, end: 90 }]),

@@ -17,7 +17,10 @@ const seconds = (ranges) => merge(ranges).reduce((total, [start, end]) => total 
 function uncovered(range, existing) {
   let pieces = [range]
   for (const [start, end] of merge(existing)) pieces = pieces.flatMap(([a, b]) => (end <= a || start >= b ? [[a, b]] : [...(start > a ? [[a, Math.min(start, b)]] : []), ...(end < b ? [[Math.max(end, a), b]] : [])]))
-  return pieces
+  // Subtracting book offsets from AAC timestamps can leave sub-microsecond
+  // gaps at an already cached endpoint. They contain no PCM sample and must
+  // not launch an empty decode/ASR attempt. Keep meaningful gaps unchanged.
+  return pieces.filter(([start, end]) => end - start > 1e-6)
 }
 function plan(unit, side, requested = DEFAULT_WINDOW, reason = null) {
   if (!unit.eligible || !['intro', 'outro'].includes(side) || !Number.isFinite(requested) || requested <= 0 || requested > EDGE_HARD_LIMIT) throw Error('Invalid bounded window')
