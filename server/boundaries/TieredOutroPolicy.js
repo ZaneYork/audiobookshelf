@@ -82,7 +82,7 @@ function recoveryWindow(window) {
 // Skip only their aligned semantic intersection, preserving untranscribed tails.
 function semanticDecision(full, confirmation, offset, tolerance = .18) {
   const Annotation = require('./LlmOutroAnnotation'), a = cue(full), b = cue(confirmation)
-  if (!a.ok || !b.ok) return { ok: false, reason: 'semantic-cue-not-confirmed', full: a.reason, confirmation: b.reason, policy: VERSION }
+  if (!a.ok || !b.ok) return { ok: false, reason: 'semantic-cue-not-confirmed', full: a.reason, confirmation: b.reason, proposalComparison: require('./SemanticBoundaryReview').compareProposals(full,confirmation,offset,tolerance), policy: VERSION }
   for (const t of [full, confirmation]) {
     const annotation = t.semanticAnnotation
     if (!annotation || annotation.schema !== Annotation.VERSION || annotation.verifiedInputId !== Annotation.buildInput(t).inputId) return { ok: false, reason: 'semantic-input-not-current', policy: VERSION }

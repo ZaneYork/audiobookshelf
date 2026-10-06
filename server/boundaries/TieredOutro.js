@@ -130,7 +130,9 @@ class TieredOutro {
         // An unavailable semantic service is not evidence of bad local ASR.
         if (!confirmed.clip.semanticAnnotation?.verifiedInputId) return { ok: false, reason: 'semantic-annotation-unavailable', retryable: true, stages }
       }
-      return { ok: false, reason: 'semantic-evidence-not-confirmed', stages }
+      const last = stages.findLast(s => s.transcript && s.confirmation)
+      const proposalComparison = last && Policy.semanticDecision(last.transcript,last.confirmation,last.confirmationWindow.offset).proposalComparison
+      return { ok: false, reason: 'semantic-evidence-not-confirmed', ...(proposalComparison ? { proposalComparison } : {}), stages }
     } catch (error) { const budgetBlocked = /budget|limit/i.test(error.message || ''); return { ok: false, reason: budgetBlocked ? 'semantic-analysis-budget-exhausted' : 'semantic-analysis-unavailable', retryable: !budgetBlocked, stages } }
   }
   async learn(item, support, windows, pattern, assetRevision) {

@@ -54,7 +54,9 @@ class LlmSettings {
       const attempts = (old?.attempts || 0) + 1
       return { attempts }
     })
-    return this.request(config, { model: config.model, temperature: 0, max_tokens: config.maxOutputTokens || DEFAULT_OUTPUT_TOKENS, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: input.instruction + ' Answer as JSON. Required fields: version=1, inputId, classification, transcriptionQuality, firstWord, lastWord, reason.' }, { role: 'user', content: JSON.stringify({ ...input, instruction: undefined }) }] })
+    const Review = require('./SemanticBoundaryReview')
+    const fields = input.schema === Review.VERSION ? Review.REQUIRED_FIELDS : 'version=1, inputId, classification, transcriptionQuality, firstWord, lastWord, reason'
+    return this.request(config, { model: config.model, temperature: 0, max_tokens: config.maxOutputTokens || DEFAULT_OUTPUT_TOKENS, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: input.instruction + ' Answer as JSON. Required fields: ' + fields + '.' }, { role: 'user', content: JSON.stringify({ ...input, instruction: undefined }) }] })
   }
   async testConnection(input) {
     if (!input || Object.keys(input).some(k => k !== 'expectedRevision')) throw Error('Invalid connection test')
