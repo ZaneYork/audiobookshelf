@@ -25,6 +25,15 @@ describe('LLM annotation/configuration, dummy credentials only',()=>{
   await annotate(manager,input(),counted,'mock-judge-v1');assert.equal(calls,1)
   await annotate(manager,input(),counted,'mock-judge-v2');assert.equal(calls,2)
  })
+ it('reports sparse aligned coverage without treating unrecognized audio as silence or forcing an upgrade',async()=>{
+  const t={...input(),words:[{text:'故事前半句',start:1,end:19},{text:'后续',start:25,end:26}],alignmentValid:true}
+  let captured
+  const result=await annotate(manager,t,async data=>{captured=data;return {version:1,inputId:data.inputId,classification:'body',transcriptionQuality:'adequate',reason:'Constructed adequate decision.'}},'coverage-fixture')
+  assert.deepEqual(captured.alignmentEvidence,{alignmentValid:true,recognizedUnits:2,untranscribedLeadSeconds:1,untranscribedTailSeconds:34,largestInternalGapSeconds:6})
+  assert.ok(captured.instruction.includes('coverage alone cannot prove missing speech'))
+  assert.equal(result.semanticAnnotation.transcriptionQuality,'adequate')
+  assert.equal(captured.units[1].index,1)
+ })
  it('rejects invented times/indices and honors body annotations',async()=>{
   await assert.rejects(()=>annotate(manager,input(),async data=>({...await judge(data),firstWord:900,lastWord:901}),'bad-judge'),/indices/)
   const t=await annotate(manager,input(),async data=>({version:1,inputId:data.inputId,classification:'body',transcriptionQuality:'adequate',reason:'Story dialogue, keep.'}),'body-judge');assert.equal(Policy.cue(t).ok,false)
