@@ -12,6 +12,9 @@ describe('Independent per-unit semantic outro evidence', () => {
   it('covers a long closing block and genuine body context without a12-second cap or expansion', () => {
     const plan=Policy.confirmationWindow(transcript());assert.equal(plan.ok,true);assert.equal(plan.offset,34.5);assert.equal(plan.end,60);assert.equal(plan.duration,25.5)
     assert.ok(plan.offset<35);assert.ok(plan.end>=59);assert.ok(plan.duration<=60)
+    assert.equal(Policy.recoveryWindow(plan).duration,55)
+    assert.equal(Policy.recoveryWindow({...plan,offset:4}).ok,false)
+    assert.equal(Policy.recoveryWindow({...plan,end:180}).ok,false)
   })
   it('does not pretend the entire primary transcript is an independent overlapping inference', () => {
     const full=transcript();full.words[0].start=0;bind(full);assert.equal(Policy.confirmationWindow(full).reason,'confirmation-duplicates-primary-window')
@@ -105,6 +108,68 @@ describe('Production semantic manifest without repeated template or manual appro
   it('does not commit if the selected source changes during confirmation', async () => {
     const f=await fixture()
     try {const original=f.manager.automatic.tiered.provider.transcribe;f.manager.automatic.tiered.provider.transcribe=async(...args)=>{const result=await original(...args);if(f.calls.length===2)f.changeSource();return result};await f.manager.automatic.process(f.job);assert.equal(await f.manager.read(f.manager.automatic.key(f.item)),null)}finally{await f.close()}
+  })
+  it('prepares upgraded wider ASR even when the upgraded-full annotation is missing, then caches it', async () => {
+    const f=await fixture()
+    try {
+      f.manager.automatic.tiered.options.semanticJudge=async input=>{
+        if(f.calls.at(-1).stage==='paraformer-zh')throw Error('New semantic request unavailable')
+        const poor=input.duration<60
+        return {version:1,inputId:input.inputId,classification:poor?'uncertain':'outro',transcriptionQuality:poor?'low':'adequate',firstWord:1,lastWord:2,reason:'Constructed poor confirmation.'}
+      }
+      await f.manager.automatic.process(f.job)
+      assert.deepEqual(f.calls.map(c=>[c.stage,c.offset]),[['sensevoice-small',0],['sensevoice-small',34.5],['paraformer-zh',0],['paraformer-zh',5]])
+      assert.equal((await f.manager.get(f.item,null,0,0,false,f.user)).segments.length,0)
+      const record=await f.manager.read(f.manager.automatic.key(f.item));assert.equal(record.semantics[0].reason,'semantic-annotation-unavailable');assert.equal(record.semantics[0].retryable,true)
+      await f.manager.automatic.process(f.job);assert.equal(f.calls.length,4)
+    } finally {await f.close()}
+  })
+  it('uses verified upgraded full and wider overlap while retaining all timing and semantic requirements', async () => {
+    const f=await fixture()
+    try {
+      f.manager.automatic.tiered.options.semanticJudge=async input=>({version:1,inputId:input.inputId,classification:input.duration===25.5?'uncertain':'outro',transcriptionQuality:input.duration===25.5?'low':'adequate',firstWord:1,lastWord:2,reason:'Constructed quality upgrade.'})
+      await f.manager.automatic.process(f.job)
+      assert.deepEqual(f.calls.map(c=>[c.stage,c.offset]),[['sensevoice-small',0],['sensevoice-small',34.5],['paraformer-zh',0],['paraformer-zh',5]])
+      const manifest=await f.manager.get(f.item,null,0,0,false,f.user);assert.equal(manifest.segments.length,1);assert.equal(manifest.segments[0].start,44);assert.equal(manifest.segments[0].end,59)
+    } finally {await f.close()}
+  })
+  it('recovers context once with the largest model without repeating a low short input', async () => {
+    const f=await fixture()
+    try {
+      f.manager.automatic.tiered.options.semanticJudge=async input=>{
+        const poor=f.calls.at(-1).stage==='sensevoice-small'||input.duration===25.5
+        return {version:1,inputId:input.inputId,classification:poor?'uncertain':'outro',transcriptionQuality:poor?'low':'adequate',firstWord:1,lastWord:2,reason:'Constructed context recovery.'}
+      }
+      await f.manager.automatic.process(f.job)
+      assert.deepEqual(f.calls.map(c=>[c.stage,c.offset]),[['sensevoice-small',0],['paraformer-zh',0],['paraformer-zh',34.5],['paraformer-zh',5]])
+      assert.equal((await f.manager.get(f.item,null,0,0,false,f.user)).segments.length,1)
+      await f.manager.automatic.process(f.job);assert.equal(f.calls.length,4)
+    } finally {await f.close()}
+  })
+  it('rejects shifted upgraded timestamps despite a coherent adequate wider transcript', async () => {
+    const f=await fixture()
+    try {
+      f.manager.automatic.tiered.options.semanticJudge=async input=>({version:1,inputId:input.inputId,classification:input.duration===25.5?'uncertain':'outro',transcriptionQuality:input.duration===25.5?'low':'adequate',firstWord:1,lastWord:2,reason:'Constructed timing negative.'})
+      const infer=f.manager.automatic.tiered.provider.transcribe
+      f.manager.automatic.tiered.provider.transcribe=async (...args)=>{
+        const result=await infer(...args)
+        if(args[0]==='paraformer-zh'&&result.duration===55)result.words[1].start+=.5
+        return result
+      }
+      await f.manager.automatic.process(f.job)
+      assert.equal(f.calls.length,4);assert.equal((await f.manager.get(f.item,null,0,0,false,f.user)).segments.length,0)
+    } finally {await f.close()}
+  })
+  it('stops after one wider largest-model failure without fabricating a segment', async () => {
+    const f=await fixture()
+    try {
+      f.manager.automatic.tiered.options.semanticJudge=async input=>{
+        const poor=f.calls.at(-1).stage==='sensevoice-small'||input.duration<60
+        return {version:1,inputId:input.inputId,classification:poor?'uncertain':'outro',transcriptionQuality:poor?'low':'adequate',firstWord:1,lastWord:2,reason:'Constructed exhausted quality path.'}
+      }
+      await f.manager.automatic.process(f.job);assert.equal(f.calls.length,4);assert.equal((await f.manager.get(f.item,null,0,0,false,f.user)).segments.length,0)
+      await f.manager.automatic.process(f.job);assert.equal(f.calls.length,4)
+    } finally {await f.close()}
   })
   it('retains a retry delay when raw confirmation is unavailable instead of repeating it on every manifest refresh', async () => {
     const f=await fixture()

@@ -33,13 +33,34 @@ class TieredOutro {
     await manager.write(key, value)
     return value
   }
-  async confirm(item, row, assetRevision, context) {
-    const window = Policy.confirmationWindow(row.transcript)
+  async prepareRecovery(item, row, assetRevision, window) {
+    const planned = Policy.recoveryWindow(window)
+    if (!planned.ok) return { available: false, reason: planned.reason }
+    const stage = STAGES[STAGES.indexOf(row.transcriptionStage) + 1] || row.transcriptionStage
+    // Prepare both real model inputs before semantic evaluation. In particular,
+    // a missing upgraded-full annotation must not hide the ASR upgrade itself.
+    const full = stage === row.transcriptionStage ? row.transcript : await this.transcript(item, row.unit, row.range, assetRevision, stage)
+    const range = [row.range[0] + planned.offset, row.range[0] + planned.end]
+    const clip = await this.transcript(item, row.unit, range, assetRevision, stage, 'overlap-boundary-confirmation')
+    return { available: true, trigger: 'poor-short-confirmation', stage, full, clip, window: planned }
+  }
+  async confirm(item, row, assetRevision, context, prepared = null) {
+    const window = prepared?.available && prepared.stage === row.transcriptionStage ? prepared.window : Policy.confirmationWindow(row.transcript)
     if (!window.ok) return { overlap: { ok: false, reason: window.reason }, window }
     try {
       const range = [row.range[0] + window.offset, row.range[0] + window.end]
-      const clip = await this.annotate({ ...await this.transcript(item, row.unit, range, assetRevision, row.transcriptionStage, 'overlap-boundary-confirmation'), bookId: item.id }, context)
-      return { clip, window, overlap: { ...Policy.overlapStable(row.transcript, clip, window.offset), transcriptId: clip.id, offset: window.offset } }
+      const clip = await this.annotate({ ...(prepared?.available && prepared.stage === row.transcriptionStage ? prepared.clip : await this.transcript(item, row.unit, range, assetRevision, row.transcriptionStage, 'overlap-boundary-confirmation')), bookId: item.id }, context)
+      const result = { clip, window, overlap: { ...Policy.overlapStable(row.transcript, clip, window.offset), transcriptId: clip.id, offset: window.offset } }
+      if (prepared?.available) return { ...result, contextRecovery: prepared }
+      const poor = !clip.alignmentValid || clip.semanticAnnotation?.verifiedInputId && ['low', 'uncertain'].includes(clip.semanticAnnotation.transcriptionQuality)
+      if (!poor) return result
+      const recovery = await this.prepareRecovery(item, row, assetRevision, window)
+      if (!recovery.available) return { ...result, contextRecovery: recovery }
+      if (recovery.stage !== row.transcriptionStage) return { ...result, recovery }
+      // The largest installed model gets one context recovery, never another
+      // attempt on the same already-rejected short input.
+      const expanded = await this.confirm(item, row, assetRevision, context, recovery)
+      return { ...expanded, initialClip: clip }
     } catch (error) {
       const budgetBlocked = /budget|limit/i.test(error.message || '')
       return { window, overlap: { ok: false, reason: budgetBlocked ? 'confirmation-budget-exhausted' : 'confirmation-unavailable', retryable: !budgetBlocked } }
@@ -48,22 +69,26 @@ class TieredOutro {
   async semantic(item, unit, assetRevision) {
     const context = this.options.semanticJudge ? { judge: this.options.semanticJudge, identity: this.options.semanticJudgeIdentity } : await this.automatic.manager.llm?.context(), stages = []
     if (!context?.judge) return { ok: false, reason: 'semantic-annotator-unconfigured', stages }
+    let prepared = null
     try {
       for (const stage of STAGES) {
-        const range = Budget.plan(unit, 'outro'), transcript = await this.annotate({ ...await this.transcript(item, unit, range, assetRevision, stage), bookId: item.id }, context)
-        const row = { unit, range, transcript, transcriptionStage: stage }; stages.push({ stage, transcript })
+        const range = Budget.plan(unit, 'outro'), transcript = await this.annotate({ ...(prepared?.stage === stage ? prepared.full : await this.transcript(item, unit, range, assetRevision, stage)), bookId: item.id }, context)
+        const row = { unit, range, transcript, transcriptionStage: stage }; stages.push({ stage, transcript, preparedRecovery: prepared?.stage === stage ? prepared : null })
         if (!transcript.alignmentValid || ['low', 'uncertain'].includes(transcript.semanticAnnotation?.transcriptionQuality)) continue
         if (!transcript.semanticAnnotation?.verifiedInputId) return { ok: false, reason: 'semantic-annotation-unavailable', retryable: true, stages }
         const c = Policy.cue(transcript)
         if (!c.ok) return { ok: false, reason: c.reason, retryable: !transcript.semanticAnnotation?.verifiedInputId, stages }
-        const confirmed = await this.confirm(item, row, assetRevision, context)
+        const confirmed = await this.confirm(item, row, assetRevision, context, prepared?.stage === stage ? prepared : null)
         stages.at(-1).confirmation = confirmed.clip || null
         stages.at(-1).confirmationWindow = confirmed.window
+        stages.at(-1).contextRecovery = confirmed.contextRecovery || confirmed.recovery || null
+        stages.at(-1).initialConfirmation = confirmed.initialClip || null
+        prepared = confirmed.recovery || null
         if (!confirmed.clip) return { ok: false, reason: confirmed.overlap.reason, retryable: confirmed.overlap.retryable, stages }
         const decision = Policy.semanticDecision(transcript, confirmed.clip, confirmed.window.offset)
         if (decision.ok) return { ...decision, windowStart: range[0], unitId: unit.id, stages }
         // An unavailable semantic service is not evidence of bad local ASR.
-        if (!confirmed.clip.semanticAnnotation?.verifiedInputId) return { ...decision, retryable: true, stages }
+        if (!confirmed.clip.semanticAnnotation?.verifiedInputId) return { ok: false, reason: 'semantic-annotation-unavailable', retryable: true, stages }
       }
       return { ok: false, reason: 'semantic-evidence-not-confirmed', stages }
     } catch (error) { const budgetBlocked = /budget|limit/i.test(error.message || ''); return { ok: false, reason: budgetBlocked ? 'semantic-analysis-budget-exhausted' : 'semantic-analysis-unavailable', retryable: !budgetBlocked, stages } }
@@ -87,9 +112,12 @@ class TieredOutro {
         for (let i = 0; i < rows.length; i++) {
           const row = rows[i], c = cues[i]
           if (row.reusedSmallModel && row.overlap?.ok) continue
-          const confirmed = await this.confirm(item, row, assetRevision, context)
+          const prior = firstRows?.find(value => value.unitId === row.unitId)
+          const confirmed = await this.confirm(item, row, assetRevision, context, prior?.confirmationRecovery)
           row.overlap = confirmed.overlap
           row.confirmationWindow = confirmed.window
+          row.confirmationRecovery = confirmed.recovery || null
+          row.contextRecovery = confirmed.contextRecovery || confirmed.recovery || null
         }
       }
       const decision = Policy.decide(rows, pattern)

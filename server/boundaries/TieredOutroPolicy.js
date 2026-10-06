@@ -1,5 +1,5 @@
 const { simplify, textSimilarity } = require('./TextNormalization')
-const VERSION = 'tiered-outro-v4'
+const VERSION = 'tiered-outro-v5'
 // Ending cues are meta narration. Repeated story lines/music/model agreement
 // alone never authorize a cut. Match aligned speech units, not display text.
 const CLOSING = /本(?:集|章|回)(?:的)?(?:播讲|播放|朗读|讲述)?(?:到此结束|到此|已经结束|结束|完毕|完)|本次播讲(?:到此)?结束|(?:为您)?(?:播讲|朗读)(?:到此)?(?:结束|完毕)|感谢(?:您|大家|各位)?(?:的)?收听|谢谢(?:您|大家)?(?:的)?收听|下(?:集|期|章)再见|下回再见|thankyouforlistening/gu
@@ -67,6 +67,16 @@ function confirmationWindow(transcript) {
   if (offset < 1 / 8000) return { ok: false, reason: 'confirmation-duplicates-primary-window' }
   return { ok: true, offset, end, duration: end - offset, preservesPrecedingWord: true, includesEntireClosingCue: c.sourceEnd <= end }
 }
+// Poor short-window ASR may need the preceding speech to retain context.
+// One wider, independently inferred input stays inside the primary window;
+// neither a copied full transcript nor an unbounded series of retries counts.
+function recoveryWindow(window) {
+  if (!window?.ok) return { ok: false, reason: 'no-confirmed-primary-window' }
+  const offset = Math.min(window.offset, 5), end = window.end
+  if (offset < 1 / 8000 || window.offset - offset < 1 / 8000) return { ok: false, reason: 'no-distinct-wider-confirmation-window' }
+  if (end - offset > require('./WindowBudget').DEFAULT_WINDOW) return { ok: false, reason: 'recovery-exceeds-default-window' }
+  return { ok: true, offset, end, duration: end - offset, preservesPrecedingWord: true, includesEntireClosingCue: true, contextRecovery: true }
+}
 // Per-unit semantic evidence is separate from repeated acoustic templates.
 // Both decisions must refer to independently inferred windows of the same source.
 // Skip only their aligned semantic intersection, preserving untranscribed tails.
@@ -107,4 +117,4 @@ function decide(rows, pattern) {
   }
   return { ok: true, reason: 'aligned-ending-repeated-acoustic-tail-and-overlap-proof', cues, boundaries, policy: VERSION, noUniversalTokenProbabilityClaim: true }
 }
-module.exports = { cue, decide, overlapStable, confirmationWindow, semanticDecision, normalize, VERSION }
+module.exports = { cue, decide, overlapStable, confirmationWindow, recoveryWindow, semanticDecision, normalize, VERSION }
