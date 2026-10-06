@@ -33,10 +33,10 @@ describe('Tiered local outro policy', () => {
     const t = transcript(); t.words[0].end = 61; assert.equal(Policy.cue(t).ok, false)
     t.words = [{ text: '本集', start: 2, end: 3 }, { text: '完毕', start: 1, end: 2 }]; assert.equal(Policy.cue(t).ok, false)
   })
-  it('rejects two sources, reused source IDs and an acoustic cut before body end', () => {
+  it('rejects two/reused template sources and retains a template prefix before the semantic body boundary', () => {
     assert.equal(Policy.decide(rows().slice(0, 2), pattern()).ok, false)
     const r = rows(); r[2].unitId = 'a'; assert.equal(Policy.decide(r, pattern()).ok, false)
-    const r2 = rows(); r2[0].acousticStart = 40.5; assert.equal(Policy.decide(r2, pattern()).ok, false)
+    const r2 = rows(); r2[0].acousticStart = 40.5; const result=Policy.decide(r2, pattern()); assert.equal(result.ok, true); assert.equal(result.boundaries[0].sourceStart,50); assert.equal(result.boundaries[0].preservedAcousticPrefixSeconds,9.5)
   })
   it('maps overlap offset and rejects displaced timestamps', () => {
     const full = transcript(), overlap = { ...full, duration: 18, words: full.words.map(w => ({ ...w, start: w.start - 39, end: w.end - 39 })) }

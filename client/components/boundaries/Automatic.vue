@@ -63,6 +63,7 @@ export default {
       const state = this.profile?.state
       if (!this.enabled) return '已关闭；照常播放。'
       if (state === 'reliable-patterns') return '已找到可靠的本书模式。匹配失败或证据不足的章节仍照常播放。'
+      if (state === 'reliable-segments') return '已确认当前章节的片尾。未确认的语段仍照常播放。'
       if (state === 'insufficient-distinct-units' || state === 'insufficient-evidence') return '暂未找到足够可靠的模式；照常播放。校正是可选项。'
       if (state === 'unavailable' || state === 'budget-exhausted' || state === 'unavailable-or-budget-exhausted') return '自动识别暂不可用，已保留开启设置；照常播放。'
       return '正在学习少量代表章节；识别未就绪时照常播放。'

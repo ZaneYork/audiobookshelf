@@ -33,11 +33,45 @@ class TieredOutro {
     await manager.write(key, value)
     return value
   }
+  async confirm(item, row, assetRevision, context) {
+    const window = Policy.confirmationWindow(row.transcript)
+    if (!window.ok) return { overlap: { ok: false, reason: window.reason }, window }
+    try {
+      const range = [row.range[0] + window.offset, row.range[0] + window.end]
+      const clip = await this.annotate({ ...await this.transcript(item, row.unit, range, assetRevision, row.transcriptionStage, 'overlap-boundary-confirmation'), bookId: item.id }, context)
+      return { clip, window, overlap: { ...Policy.overlapStable(row.transcript, clip, window.offset), transcriptId: clip.id, offset: window.offset } }
+    } catch (error) {
+      const budgetBlocked = /budget|limit/i.test(error.message || '')
+      return { window, overlap: { ok: false, reason: budgetBlocked ? 'confirmation-budget-exhausted' : 'confirmation-unavailable', retryable: !budgetBlocked } }
+    }
+  }
+  async semantic(item, unit, assetRevision) {
+    const context = this.options.semanticJudge ? { judge: this.options.semanticJudge, identity: this.options.semanticJudgeIdentity } : await this.automatic.manager.llm?.context(), stages = []
+    if (!context?.judge) return { ok: false, reason: 'semantic-annotator-unconfigured', stages }
+    try {
+      for (const stage of STAGES) {
+        const range = Budget.plan(unit, 'outro'), transcript = await this.annotate({ ...await this.transcript(item, unit, range, assetRevision, stage), bookId: item.id }, context)
+        const row = { unit, range, transcript, transcriptionStage: stage }; stages.push({ stage, transcript })
+        if (!transcript.alignmentValid || ['low', 'uncertain'].includes(transcript.semanticAnnotation?.transcriptionQuality)) continue
+        const c = Policy.cue(transcript)
+        if (!c.ok) return { ok: false, reason: c.reason, retryable: !transcript.semanticAnnotation?.verifiedInputId, stages }
+        const confirmed = await this.confirm(item, row, assetRevision, context)
+        stages.at(-1).confirmation = confirmed.clip || null
+        stages.at(-1).confirmationWindow = confirmed.window
+        if (!confirmed.clip) return { ok: false, reason: confirmed.overlap.reason, retryable: confirmed.overlap.retryable, stages }
+        const decision = Policy.semanticDecision(transcript, confirmed.clip, confirmed.window.offset)
+        if (decision.ok) return { ...decision, windowStart: range[0], unitId: unit.id, stages }
+        // An unavailable semantic service is not evidence of bad local ASR.
+        if (!confirmed.clip.semanticAnnotation?.verifiedInputId) return { ...decision, retryable: true, stages }
+      }
+      return { ok: false, reason: 'semantic-evidence-not-confirmed', stages }
+    } catch (error) { const budgetBlocked = /budget|limit/i.test(error.message || ''); return { ok: false, reason: budgetBlocked ? 'semantic-analysis-budget-exhausted' : 'semantic-analysis-unavailable', retryable: !budgetBlocked, stages } }
+  }
   async learn(item, support, windows, pattern, assetRevision) {
     const stages = []
     const context = this.options.semanticJudge ? { judge: this.options.semanticJudge, identity: this.options.semanticJudgeIdentity } : await this.automatic.manager.llm?.context()
     let firstRows = null
-    const needsUpgrade = row => !row.transcript.alignmentValid || ['low','uncertain'].includes(row.transcript.semanticAnnotation?.transcriptionQuality) || row.overlap?.ok === false
+    const needsUpgrade = row => !row.transcript.alignmentValid || ['low','uncertain'].includes(row.transcript.semanticAnnotation?.transcriptionQuality) || row.overlap?.ok === false && !['confirmation-unavailable', 'confirmation-budget-exhausted'].includes(row.overlap.reason)
     for (const stage of STAGES) {
       const rows = []
       for (const unit of support) {
@@ -52,12 +86,9 @@ class TieredOutro {
         for (let i = 0; i < rows.length; i++) {
           const row = rows[i], c = cues[i]
           if (row.reusedSmallModel && row.overlap?.ok) continue
-          // Include previous body context and the entire closing cue. A fixed
-          // maximum12s confirmation never becomes a whole-track ASR retry.
-          const offset = Math.max(0, c.sourceStart - 4), end = Math.min(row.transcript.duration, offset + 12)
-          if (c.sourceEnd > end) { row.overlap = { ok: false, reason: 'cue-exceeds-confirmation-window' }; continue }
-          const clip = await this.annotate({ ...await this.transcript(item, row.unit, [row.range[0] + offset, row.range[0] + end], assetRevision, row.transcriptionStage, 'overlap-boundary-confirmation'), bookId: item.id }, context)
-          row.overlap = { ...Policy.overlapStable(row.transcript, clip, offset), transcriptId: clip.id, offset }
+          const confirmed = await this.confirm(item, row, assetRevision, context)
+          row.overlap = confirmed.overlap
+          row.confirmationWindow = confirmed.window
         }
       }
       const decision = Policy.decide(rows, pattern)

@@ -82,6 +82,11 @@ function canUse(pattern, preference) {
   if (correction) return !disallowed(correction) && [pattern.text, ...(pattern.transcriptDecision?.cores || []).map((core) => core.text)].some((text) => require('./TextNormalization').approximateContains(text, correction))
   return pattern.semanticVerified === true
 }
+function canUseSemantic(value, preference) {
+  if (!value.ok || !value.id || value.route !== 'semantic-overlap-v1' || value.policy !== require('./TieredOutroPolicy').VERSION || !value.fullTranscriptId || !value.confirmationTranscriptId || value.fullTranscriptId === value.confirmationTranscriptId) return false
+  const correction = preference.outroText
+  return !correction || !disallowed(correction) && require('./TextNormalization').approximateContains(value.text, correction)
+}
 // Suggestions are data. A mock/LLM response cannot create executable segments.
 function validateAdvice(value, units, windows, evidenceIds) {
   if (!value || value.version !== 1 || !Array.isArray(value.candidates) || value.candidates.length > 8 || !Array.isArray(value.expand) || value.expand.length > 5 || Object.keys(value).some((key) => !['version', 'candidates', 'expand'].includes(key))) throw Error('Invalid structured advice')
@@ -111,4 +116,4 @@ function validateAdvice(value, units, windows, evidenceIds) {
   }
   return { ...value, executable: false }
 }
-module.exports = { commonPattern, aligned, bodySafe, transcriptSupport, transcriptDecision, semantic, disallowed, normalize, canUse, validateAdvice, STEP, THRESHOLD }
+module.exports = { commonPattern, aligned, bodySafe, transcriptSupport, transcriptDecision, semantic, disallowed, normalize, canUse, canUseSemantic, validateAdvice, STEP, THRESHOLD }

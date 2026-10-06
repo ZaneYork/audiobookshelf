@@ -43,6 +43,7 @@ class AutomaticBookManager {
       patterns: (record?.patterns || []).map(({ features, ...pattern }) => pattern),
       transcripts: record?.transcripts || [],
       textPatterns: record?.textPatterns || [],
+      semanticUnits: (record?.semantics || []).map(({ unitId, ok, reason, retryable }) => ({ unitId, ok, reason, retryable: !!retryable })),
       budgets: { defaultEdgeSeconds: 60, maximumEdgeSeconds: 180, maximumUnitUniqueSeconds: 360, maximumRepresentatives: 5, bookAsrUniqueLimit: 1200, bookAsrWorkLimit: 1800, asrUniqueSeconds: budget.asrUniqueSeconds || 0, asrWorkSeconds: budget.asrWorkSeconds || 0 },
       adviceAvailable: typeof this.options.advice === 'function',
       note: 'Uncertain results continue normal playback; corrections are optional.'
@@ -95,11 +96,18 @@ class AutomaticBookManager {
     const same = record?.assetRevision === source.assetRevision && record.geometryRevision === model.geometryRevision && record.episodeId === episodeId
     const valid = this.validated.get(key)?.revision === record?.patternRevision && this.validated.get(key)?.until > Date.now()
     if (same && (record.terminalFailure || record.retryAt > Date.now())) return empty
-    if (!same || !valid || selected.some((unit) => !record.processedIds?.includes(unit.id))) this.schedule(item, episodeId, currentTime, source)
+    if (!same || !valid || selected.some((unit) => !record.processedIds?.includes(unit.id) || record.pendingSemanticIds?.includes(unit.id) && record.semanticRetryAt <= Date.now())) this.schedule(item, episodeId, currentTime, source)
     if (!same || !valid) return { ...empty, state: 'pending' }
     const usable = (record.patterns || []).filter((pattern) => Policy.canUse(pattern, preference))
     const patternIds = new Set(usable.map((pattern) => pattern.id))
-    const segments = (record.segments || []).filter((segment) => patternIds.has(segment.evidence.patternId)).map((segment) => ({ ...segment, reviewStatus: 'approved', evidence: { ...segment.evidence, approval: 'automatic-book-policy', personalCorrection: !!preference[segment.kind + 'Text'] } }))
+    const semanticIds = new Set((record.semantics || []).filter(value => Policy.canUseSemantic(value, preference)).map(value => value.id))
+    const review = await this.manager.read(this.manager.key(item.id, episodeId))
+    const rejected = review?.origin === 'manual' && review.assetRevision === source.assetRevision ? (review.segments || []).filter(segment => segment.reviewStatus === 'rejected').sort((a,b) => a.start - b.start) : []
+    let rejectCursor = 0
+    const segments = (record.segments || []).filter((segment) => patternIds.has(segment.evidence.patternId) || segment.evidence.route === 'semantic-overlap-v1' && semanticIds.has(segment.evidence.semanticEvidenceId)).sort((a,b) => a.start - b.start).filter(segment => {
+      while (rejectCursor < rejected.length && rejected[rejectCursor].end <= segment.start) rejectCursor++
+      return rejectCursor >= rejected.length || rejected[rejectCursor].start >= segment.end
+    }).map((segment) => ({ ...segment, reviewStatus: 'approved', evidence: { ...segment.evidence, approval: 'automatic-book-policy', personalCorrection: !!preference[segment.kind + 'Text'] } }))
     return { ...empty, state: segments.length ? 'ready' : 'unknown', enabled: segments.length > 0, segments, manifestRevision: hash([source.assetRevision, record.patternRevision, preference.revision, segments]), automatic: { enabled: true, patternRevision: record.patternRevision, evidencePolicy: Robust.VERSION } }
   }
   async charge(item, unit, kind, range, asr = false) {
@@ -183,16 +191,21 @@ class AutomaticBookManager {
       same = previous?.assetRevision === assetRevision && previous.geometryRevision === model.geometryRevision && previous.episodeId === episodeId
     let patterns = same ? previous.patterns || [] : [],
       transcripts = same ? previous.transcripts || [] : [],
-      segments = same ? previous.segments || [] : []
+      segments = same ? previous.segments || [] : [],
+      semantics = same ? previous.semantics || [] : []
+    const templateFailures = []
     const reps = representatives(model.units),
       proofs = []
     for (const track of [...new Map(reps.flatMap((unit) => unit.parts).map((part) => [part.fileId, part.track])).values()]) proofs.push([String(track.ino || track.index), (await this.manager.sourceIdentity.inspect(track)).signature])
+    const selectedProofs = []
+    for (const track of [...new Map(selected.flatMap(unit => unit.parts).map(part => [part.fileId, part.track])).values()]) selectedProofs.push([String(track.ino || track.index), (await this.manager.sourceIdentity.inspect(track)).signature])
     const proofRevision = hash(proofs), initialProviderModelId = await this.providerIdentity()
     const learningNeeded = previous?.policyVersion !== Robust.VERSION || !same || previous.proofRevision !== proofRevision || previous.providerModelId !== initialProviderModelId
     if (learningNeeded) {
       patterns = []
       transcripts = []
       segments = []
+      semantics = []
       if (reps.length >= 3)
         for (const kind of ['intro', 'outro']) {
           if (kind === 'intro' && !this.asr.configured) continue
@@ -208,7 +221,14 @@ class AutomaticBookManager {
             const safePattern = pattern && !negative && !reps.some((unit) => pattern.supportUnitIds.includes(unit.id) && pattern.length > Math.min(30, (unit.end - unit.start) / 4)) ? pattern : null
             if (safePattern) { safePattern.acousticVerified = true; safePattern.negative = false }
             const support = safePattern ? reps.filter((unit) => safePattern.supportUnitIds.includes(unit.id)).slice(0, 3) : reps.slice(0, 3)
-            const result = await this.tiered.learn(item, support, windows, safePattern, assetRevision)
+            let result
+            try { result = await this.tiered.learn(item, support, windows, safePattern, assetRevision) }
+            catch (error) {
+              // A missing template representative must not block a supported
+              // individual semantic window of the current/next logical unit.
+              result = { ok: false, policy: require('./TieredOutroPolicy').VERSION, stages: [], decision: { ok: false, reason: 'template-analysis-unavailable' } }
+              templateFailures.push({ kind, reason: result.decision.reason, retryable: !/budget|limit/i.test(error.message || '') })
+            }
             for (const stage of result.stages) transcripts.push(...stage.rows.map(({ transcript: t }) => ({ id: t.id, unitId: t.unitId, kind: t.kind, start: t.start, end: t.end, provider: t.provider, modelId: t.modelId, realInference: t.realInference, text: t.text, sentences: [], alignmentValid: t.alignmentValid, alignmentReason: t.alignmentReason, annotation: t.semanticAnnotation || null, candidateInterval: require('./LlmOutroAnnotation').candidateInterval(t) })))
             if (safePattern) {
               safePattern.tieredDecision = { ok: result.ok, stage: result.stage, policy: result.policy, decision: result.decision, stages: result.stages.map((value) => ({ stage: value.stage, decision: value.decision, transcriptIds: value.rows.map((row) => row.transcript.id), overlaps: value.rows.map((row) => row.overlap || null) })) }
@@ -218,7 +238,8 @@ class AutomaticBookManager {
               safePattern.contextVeto = !result.ok
               safePattern.evidencePolicy = result.policy
               safePattern.text = result.decision.cues?.[0]?.announcementText || ''
-              safePattern.evidenceIds = result.stages.at(-1).rows.map((row) => row.transcript.id)
+              safePattern.evidenceIds = result.stages.at(-1)?.rows.map((row) => row.transcript.id) || []
+              if (result.ok) safePattern.startTrimSeconds = Math.max(...result.decision.boundaries.map(boundary => boundary.preservedAcousticPrefixSeconds || 0))
               patterns.push(safePattern)
             }
             continue
@@ -282,13 +303,34 @@ class AutomaticBookManager {
         const match = await this.manager.compute('automatic-match', { window: acousticWindow(window), opposite: acousticWindow(opposite), pattern })
         if (!match) continue
         // An anchored match at the opposite edge or repeated body occurrence vetoes.
-        const start = match.start,
+        const start = match.start + (pattern.startTrimSeconds || 0),
           end = pattern.kind === 'outro' ? unit.end : match.end
         if (start < unit.start || end > unit.end || unit.end - unit.start - pattern.length < 10) continue
         const id = hash([assetRevision, unit.id, pattern.id, start, end])
         if (!segments.some((segment) => segment.id === id) && segments.length < 10000)
           segments.push({ id, start, end, kind: pattern.kind, reviewStatus: 'pending', unitId: unit.id, unitVersion: unit.version, evidence: { patternId: pattern.id, detectorVersion: Robust.VERSION, support: pattern.supportUnitIds.length, holdouts: pattern.holdoutUnitIds.length, anchored: true, bodyWindowNegative: true } })
       }
+    if (this.tiered?.configured) for (const unit of selected) {
+      if (segments.some(segment => segment.unitId === unit.id && segment.kind === 'outro' && patterns.some(pattern => pattern.id === segment.evidence.patternId && pattern.semanticVerified && !pattern.contextVeto))) continue
+      if (!learningNeeded && previous?.semanticRetryAt > Date.now() && semantics.some(value => value.unitId === unit.id && value.retryable)) continue
+      const result = await this.tiered.semantic(item, unit, assetRevision)
+      for (const stage of result.stages || []) {
+        const t = stage.transcript
+        if (!transcripts.some(value => value.id === t.id)) transcripts.push({ id: t.id, unitId: t.unitId, kind: t.kind, start: t.start, end: t.end, provider: t.provider, modelId: t.modelId, realInference: t.realInference, text: t.text, sentences: [], alignmentValid: t.alignmentValid, alignmentReason: t.alignmentReason, annotation: t.semanticAnnotation || null, candidateInterval: require('./LlmOutroAnnotation').candidateInterval(t) })
+      }
+      const { stages, ...evidence } = result
+      evidence.unitId = unit.id
+      semantics = semantics.filter(value => value.unitId !== unit.id)
+      segments = segments.filter(segment => segment.unitId !== unit.id || segment.evidence.route !== 'semantic-overlap-v1')
+      if (result.ok) {
+        const start = result.windowStart + result.start, end = result.windowStart + result.end
+        if (start >= unit.start && end <= unit.end && start - unit.start >= 10 && end > start) {
+          evidence.id = hash([assetRevision, unit.id, result.policy, result.fullTranscriptId, result.confirmationTranscriptId, start, end])
+          segments.push({ id: evidence.id, start, end, kind: 'outro', reviewStatus: 'pending', unitId: unit.id, unitVersion: unit.version, evidence: { route: result.route, semanticEvidenceId: evidence.id, evidencePolicy: result.policy, fullTranscriptId: result.fullTranscriptId, confirmationTranscriptId: result.confirmationTranscriptId, alignedIntersection: true, preservedUntranscribedTailSeconds: result.preservedUntranscribedTailSeconds } })
+        } else { evidence.ok = false; evidence.reason = 'semantic-range-outside-unit-or-body-context' }
+      }
+      semantics.push(evidence)
+    }
     for (const request of input.expansions || []) {
       const unit = reps.find((unit) => unit.id === request.unitId)
       if (!unit) continue
@@ -297,17 +339,17 @@ class AutomaticBookManager {
       if (!transcripts.some((value) => value.id === transcript.id)) transcripts.push(transcript)
     }
     if ((await this.manager.sourceEnvelope(item.getTrackList(episodeId), input.currentTime)).assetRevision !== assetRevision || this.manager.closed) return
-    for (const track of [...new Map(reps.flatMap((unit) => unit.parts).map((part) => [part.fileId, part.track])).values()]) {
-      const previousProof = proofs.find(([id]) => id === String(track.ino || track.index))
+    for (const track of [...new Map([...reps, ...selected].flatMap((unit) => unit.parts).map((part) => [part.fileId, part.track])).values()]) {
+      const previousProof = [...proofs, ...selectedProofs].find(([id]) => id === String(track.ino || track.index))
       if (!previousProof || (await this.manager.sourceIdentity.inspect(track)).signature !== previousProof[1]) return
     }
     const providerModelId = await this.providerIdentity(),
-      patternRevision = hash([assetRevision, model.geometryRevision, patterns, providerModelId])
+      patternRevision = hash([assetRevision, model.geometryRevision, patterns, semantics, providerModelId])
     if (providerModelId !== initialProviderModelId) return
     await this.manager.write(key, {
       version: 1,
       policyVersion: Robust.VERSION,
-      state: patterns.some((pattern) => !pattern.contextVeto && pattern.semanticVerified && pattern.transcriptVerified) ? 'reliable-patterns' : reps.length < 3 ? 'insufficient-distinct-units' : 'insufficient-evidence',
+      state: patterns.some((pattern) => !pattern.contextVeto && pattern.semanticVerified && pattern.transcriptVerified) ? 'reliable-patterns' : semantics.some(value => value.ok) ? 'reliable-segments' : reps.length < 3 && !this.tiered ? 'insufficient-distinct-units' : 'insufficient-evidence',
       assetRevision,
       geometryRevision: model.geometryRevision,
       episodeId,
@@ -318,6 +360,10 @@ class AutomaticBookManager {
       transcripts,
       textPatterns: require('./TextPatterns').clusters(transcripts),
       segments,
+      semantics,
+      templateFailures,
+      pendingSemanticIds: semantics.filter(value => value.retryable).map(value => value.unitId),
+      semanticRetryAt: Date.now() + 30 * 60 * 1000,
       processedIds: [...new Set([...(same && !learningNeeded ? previous.processedIds || [] : []), ...selected.map((unit) => unit.id)])]
     })
     const finalTranscripts = [...new Map(transcripts.filter(t => t.kind === 'outro').map(t => [t.unitId,t])).values()]
