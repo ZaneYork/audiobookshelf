@@ -38,6 +38,12 @@ async function annotate(manager,t,kind,judge,identity,reviewMode = 'default') {
   if(typeof judge!=='function'||typeof identity!=='string'||!identity||identity.length>300)throw Error('Missing scoped edge judge')
   const input=buildInput(t,kind,reviewMode),key='llm-scoped-edge-'+hash([input.inputId,identity]),cached=await manager.read(key)
   if(cached){if(cached.judgeIdentity!==identity)throw Error('Stale scoped edge annotation');return validate(input,cached.value)}
+  if(reviewMode==='default'){
+    // A successful explicit schema-repair review is already model evidence.
+    // Do not resend the original malformed input or hide a cached ASR upgrade.
+    const repairInput=buildInput(t,kind,'schema-repair-v1'),repair=await manager.read('llm-scoped-edge-'+hash([repairInput.inputId,identity]))
+    if(repair){if(repair.judgeIdentity!==identity)throw Error('Stale scoped edge annotation');return validate(repairInput,repair.value)}
+  }
   const answer=await judge(input)
   let result
   try { result=validate(input,answer) } catch(error) { error.semanticResponse=answer;await manager.write(key+'-rejected',{judgeIdentity:identity,inputId:input.inputId,value:answer,reason:error.message});throw error }

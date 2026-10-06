@@ -14,4 +14,10 @@ describe('Scoped intelligent intro/outro proposals',()=>{
       assert.ok(Edge.preservationIssue(raw,a,kind));assert.equal(Edge.candidate(raw,a,kind),null)
     }
   })
+  it('reuses a validated explicit schema repair before repeating the original malformed request',async()=>{
+    const cache=new Map(),manager={read:async k=>cache.get(k),write:async(k,v)=>cache.set(k,v)}
+    const repaired=await Edge.annotate(manager,t(),'outro',async input=>answer(input),'fixture','schema-repair-v1')
+    const replay=await Edge.annotate(manager,t(),'outro',()=>{throw Error('Repeated provider input')},'fixture')
+    assert.deepEqual(replay,repaired);assert.equal(replay.reviewMode,'schema-repair-v1');assert.ok(Edge.candidate(t(),replay,'outro'))
+  })
 })
