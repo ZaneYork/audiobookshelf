@@ -70,9 +70,10 @@ class LibraryItemController {
   async getBoundaries(req, res) {
     const episodeId = req.query.episode || null
     if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
+    if (req.query.review === '1' && (!req.user.isAdminOrUp || !req.user.canUpdate)) return res.sendStatus(403)
     try {
-      const manifest = await require('../boundaries/BoundaryManager').getBoundaryManager().get(req.libraryItem, episodeId, 0, Number(req.query.currentTime) || 0)
-      res.json({ ...manifest, sourceFiles: req.libraryItem.getTrackList(episodeId).map(t => ({ filename: t.metadata?.filename || '', size: t.metadata?.size || 0, startOffset: t.startOffset, duration: t.duration, mtimeMs: t.metadata?.mtimeMs ?? null })) })
+      const manifest = await require('../boundaries/BoundaryManager').getBoundaryManager().get(req.libraryItem, episodeId, 0, Number(req.query.currentTime) || 0, req.query.review === '1')
+      res.json({ ...manifest, analysisEnabled: require('../boundaries/BoundaryManager').getBoundaryManager().options.enabled === true, sourceFiles: req.libraryItem.getTrackList(episodeId).map(t => ({ ...(req.query.review === '1' ? { fileId: String(t.ino || t.index) } : {}), filename: t.metadata?.filename || '', size: t.metadata?.size || 0, startOffset: t.startOffset, duration: t.duration, mtimeMs: t.metadata?.mtimeMs ?? null })) })
     } catch { res.status(503).json({ state: 'error', enabled: false, segments: [] }) }
   }
 
@@ -82,17 +83,22 @@ class LibraryItemController {
     if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
     try {
       res.status(202).json(await require('../boundaries/BoundaryManager').getBoundaryManager().addTemplate(req.libraryItem, episodeId, req.body))
-    } catch { res.status(400).json({ error: 'Invalid template interval' }) }
+    } catch (error) { res.status(error.status || 400).json({ error: error.status === 409 ? error.message : 'Invalid template interval' }) }
   }
 
   async putBoundaries(req, res) {
-    if (!req.user.isAdminOrUp) return res.sendStatus(403)
+    if (!req.user.isAdminOrUp || !req.user.canUpdate) return res.sendStatus(403)
     const episodeId = req.query.episode || null
     if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
     try {
       const manifest = await require('../boundaries/BoundaryManager').getBoundaryManager().put(req.libraryItem, episodeId, req.body)
       res.json(manifest)
-    } catch { res.status(400).json({ error: 'Invalid source revision or skip intervals' }) }
+    } catch (error) { res.status(error.status || 400).json({ error: error.status === 409 ? error.message : 'Invalid source revision or skip intervals' }) }
+  }
+
+  async previewBoundary(req, res) {
+    try { await require('../boundaries/preview').preview(req, res) }
+    catch { if (!res.headersSent) res.sendStatus(503); else res.destroy() }
   }
 
   async findOne(req, res) {

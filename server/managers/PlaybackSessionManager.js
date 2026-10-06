@@ -129,7 +129,7 @@ class PlaybackSessionManager {
     const libraryItem = await Database.libraryItemModel.getExpandedById(sessionJson.libraryItemId)
     const episode = sessionJson.episodeId && libraryItem && libraryItem.isPodcast ? libraryItem.media.podcastEpisodes.find((pe) => pe.id === sessionJson.episodeId) : null
     const validReplay = libraryItem && Number.isFinite(sessionJson.skipManualReplayTime) && sessionJson.skipManualReplayTime >= 0 &&
-      sessionJson.skipManualReplayTime < sessionJson.duration && sessionJson.assetRevision === require('../boundaries/contract').revision(libraryItem.getTrackList(sessionJson.episodeId))
+      sessionJson.skipManualReplayTime < sessionJson.duration && sessionJson.assetRevision === (await require('../boundaries/BoundaryManager').getBoundaryManager().sourceEnvelope(libraryItem.getTrackList(sessionJson.episodeId), sessionJson.skipManualReplayTime)).assetRevision
     if (!validReplay) sessionJson.skipManualReplayTime = null
     if (!libraryItem || (libraryItem.isPodcast && !episode)) {
       Logger.error(`[PlaybackSessionManager] syncLocalSession: Media item not found for session "${sessionJson.displayTitle}" (${sessionJson.id})`)

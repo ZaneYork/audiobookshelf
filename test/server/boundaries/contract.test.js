@@ -25,4 +25,8 @@ describe('skip manifest contract', () => {
     ])
       expect(() => validate(modified, assetRevision, 20)).to.throw()
   })
+  it('lets a reviewer reject overlapping candidates while only approved coverage is executable', () => {
+    const result = validate({ ...input, segments: [input.segments[0], { ...input.segments[0], id: 'alternative', start: 1, end: 3, reviewStatus: 'rejected' }] }, assetRevision, 20)
+    expect(result.segments).to.have.length(2)
+  })
 })

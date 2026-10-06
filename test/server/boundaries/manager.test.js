@@ -55,4 +55,15 @@ describe('boundary worker commit ordering', () => {
     expect(result.origin).to.equal('manual')
     expect(result.segments[0].reviewStatus).to.equal('approved')
   })
+  it('adds later pending candidates without replacing or enabling manual decisions', async () => {
+    const saved = await manager.put(item, null, manual), key = manager.key(item.id)
+    await manager.commitDetector({ key, generation: manager.generations.get(key), allowManualMerge: true }, {
+      ...saved, origin: 'detector', enabled: false, templateRevision: 'new-templates', analyzedFileIds: ['synthetic'],
+      segments: [{ id: 'replace-manual', start: 1, end: 3, kind: 'intro', reviewStatus: 'pending' }, { id: 'later', start: 8, end: 10, kind: 'outro', reviewStatus: 'pending' }]
+    })
+    const result = await manager.read(key)
+    expect(result.enabled).to.equal(true)
+    expect(result.segments.map(s => [s.id,s.reviewStatus])).to.deep.equal([['approved','approved'],['later','pending']])
+    expect(result.manifestRevision).not.to.equal(saved.manifestRevision)
+  })
 })

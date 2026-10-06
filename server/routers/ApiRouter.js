@@ -106,6 +106,7 @@ class ApiRouter {
     this.router.post('/items/batch/scan', LibraryItemController.batchScan.bind(this))
 
     this.router.get('/items/:id/boundaries', LibraryItemController.middleware.bind(this), LibraryItemController.getBoundaries.bind(this))
+    this.router.get('/items/:id/boundary-preview', LibraryItemController.middleware.bind(this), LibraryItemController.previewBoundary.bind(this))
     this.router.post('/items/:id/boundary-templates', LibraryItemController.middleware.bind(this), LibraryItemController.addBoundaryTemplate.bind(this))
     this.router.put('/items/:id/boundaries', LibraryItemController.middleware.bind(this), LibraryItemController.putBoundaries.bind(this))
     this.router.get('/items/:id', LibraryItemController.middleware.bind(this), LibraryItemController.findOne.bind(this))

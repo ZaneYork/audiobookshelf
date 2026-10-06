@@ -19,6 +19,7 @@ class BoundaryManager {
     this.featureWrites = 0
     this.writes = new Map()
     this.generations = new Map()
+    this.sourceIdentity = new (require('./SourceIdentity').SourceIdentity)(this)
   }
   key(itemId, episodeId) {
     return hash([itemId, episodeId || null])
@@ -58,17 +59,28 @@ class BoundaryManager {
     await this.transact(key, () => value)
   }
   async commitDetector(job, value) {
-    await this.transact(job.key, (latest) => {
-      if (this.closed || latest?.origin === 'manual' || (this.generations.get(job.key) || 0) !== job.generation) return
+    await this.transact(job.key, async (latest) => {
+      if (this.closed || (this.generations.get(job.key) || 0) !== job.generation) return
+      if (latest?.origin === 'manual' && latest.assetRevision === value.assetRevision) {
+        if (!job.allowManualMerge) return
+        // Later current/next analysis may add pending candidates. It may never
+        // replace an edited/rejected/approved interval or enable any new skip.
+        const segments = [...latest.segments, ...value.segments.filter(s => !latest.segments.some(old => old.id === s.id || (old.start < s.end && s.start < old.end)))].slice(0, 10000)
+        return { ...latest, segments, templateRevision: value.templateRevision, analyzedFileIds: value.analyzedFileIds, manifestRevision: hash([latest.assetRevision, latest.enabled, segments]) }
+      }
+      if (latest?.origin === 'manual' && latest.assetRevision !== value.assetRevision) {
+        await this.write('history-' + hash([job.key, latest.assetRevision, latest.manifestRevision]), latest)
+      }
       return value
     })
   }
   envelope(tracks) {
     return { assetRevision: revision(tracks), duration: tracks.reduce((sum, t) => sum + t.duration, 0) }
   }
-  async get(item, episodeId = null, priority = 10, currentTime = 0) {
+  async sourceEnvelope(tracks, currentTime = 0, all = false) { return this.sourceIdentity.envelope(tracks, currentTime, all) }
+  async get(item, episodeId = null, priority = 10, currentTime = 0, review = false) {
     const tracks = item.getTrackList(episodeId),
-      { assetRevision, duration } = this.envelope(tracks)
+      { assetRevision, duration } = await this.sourceEnvelope(tracks, currentTime, review)
     const key = this.key(item.id, episodeId)
     const record = await this.read(key)
     const templates = (await this.read('templates-' + hash(item.id))) || []
@@ -79,28 +91,46 @@ class BoundaryManager {
     )
     const requested = tracks.slice(current, current + 2).map((t) => t.ino || String(t.index))
     const templateRevision = hash(templates)
-    if (record?.assetRevision === assetRevision && (record.origin === 'manual' || (record.templateRevision === templateRevision && requested.every((id) => record.analyzedFileIds?.includes(id))))) return record
-    if (this.options.enabled) this.enqueue(key, { itemId: item.id, episodeId, tracks: tracks.slice(current, current + 2), assetRevision, duration, currentTime, templates, templateRevision }, priority)
+    const sameSource = record?.assetRevision === assetRevision
+    if (sameSource && (record.templateRevision === templateRevision && requested.every((id) => record.analyzedFileIds?.includes(id)))) return record
+    if (this.options.enabled) this.enqueue(key, { itemId: item.id, episodeId, sourceTracks: tracks, tracks: tracks.slice(current, current + 2), assetRevision, duration, currentTime, templates, templateRevision }, priority)
+    if (sameSource && record.origin === 'manual') return record
     return { version: 1, enabled: false, state: this.options.enabled ? 'pending' : 'unknown', assetRevision, duration, manifestRevision: '', segments: [] }
   }
   async put(item, episodeId, manifest) {
-    const { assetRevision, duration } = this.envelope(item.getTrackList(episodeId))
+    const { assetRevision, duration } = await this.sourceEnvelope(item.getTrackList(episodeId), 0, true)
+    if (manifest.assetRevision !== assetRevision) { const error = new Error('Source changed; reload before saving'); error.status = 409; throw error }
     const result = validate(manifest, assetRevision, duration)
     result.itemId = item.id
     result.episodeId = episodeId || null
     result.origin = 'manual'
     const key = this.key(item.id, episodeId)
-    this.generations.set(key, (this.generations.get(key) || 0) + 1)
-    this.jobs.delete(key)
-    await this.write(key, result)
+    await this.transact(key, latest => {
+      if (manifest.expectedManifestRevision !== undefined && manifest.expectedManifestRevision !== (latest?.assetRevision === assetRevision ? latest.manifestRevision : '')) {
+        const error = new Error('Review changed; reload before saving'); error.status = 409; throw error
+      }
+      this.generations.set(key, (this.generations.get(key) || 0) + 1)
+      this.jobs.delete(key)
+      if (latest?.assetRevision === assetRevision) {
+        result.templateRevision = latest.templateRevision
+        result.analyzedFileIds = latest.analyzedFileIds
+      }
+      return result
+    })
     return result
   }
   async addTemplate(item, episodeId, input) {
+    const existingTemplates = await this.read('templates-' + hash(item.id)) || []
+    if (existingTemplates.length >= 64) throw Error('Template capacity exceeded')
     if (!['intro', 'outro'].includes(input.kind) || !Number.isFinite(input.start) || !Number.isFinite(input.end) || input.start < 0 || input.end - input.start < 2 || input.end - input.start > 30) throw Error('Invalid template')
     const track = item.getTrackList(episodeId).find((t) => t.ino === input.fileId)
     if (!track || input.end > track.duration) throw Error('Template source missing')
-    const id = hash([item.id, revision([track]), input.kind, input.start, input.end])
-    this.enqueue('template-' + id, { template: { id, groupId: item.id, kind: input.kind }, track, start: input.start, duration: input.end - input.start }, 5)
+    if (input.assetRevision !== undefined && input.assetRevision !== (await this.sourceEnvelope(item.getTrackList(episodeId), 0, true)).assetRevision) {
+      const error = new Error('Source changed; reload before creating a template'); error.status = 409; throw error
+    }
+    const sourceProof = await this.sourceIdentity.inspect(track)
+    const id = hash([item.id, revision([track]), sourceProof, input.kind, input.start, input.end])
+    this.enqueue('template-' + id, { template: { id, groupId: item.id, kind: input.kind, sourcePath: track.metadata.path, sourceSignature: sourceProof.signature }, track, start: input.start, duration: input.end - input.start }, 5)
     return { state: 'pending', templateId: id }
   }
   enqueue(key, input, priority) {
@@ -163,7 +193,8 @@ class BoundaryManager {
   async decode(track, side, range = null) {
     const duration = range?.duration ?? Math.min(this.options.windowSeconds || 30, track.duration)
     const start = range?.start ?? (side === 'intro' ? 0 : Math.max(0, track.duration - duration))
-    const key = hash([track.ino, track.metadata?.size, track.metadata?.mtimeMs, track.metadata?.path, track.duration, start, duration, 'pcm8k-fingerprint-v1'])
+    const proof = await this.sourceIdentity.inspect(track)
+    const key = hash([track.ino, proof, track.duration, start, duration, 'pcm8k-fingerprint-v1'])
     const cached = await this.read('features-' + key)
     if (cached) return { start, features: cached.features }
     const result = await new Promise((resolve, reject) => {
@@ -206,6 +237,7 @@ class BoundaryManager {
     const { input, key } = job
     if (input.template) {
       const { features } = await this.decode(input.track, input.template.kind, { start: input.start, duration: input.duration })
+      if (input.template.sourceSignature && (await this.sourceIdentity.inspect(input.track)).signature !== input.template.sourceSignature) return
       const template = { ...input.template, features }
       const groupKey = 'templates-' + hash(template.groupId)
       const group = (await this.read(groupKey)) || []
@@ -214,16 +246,20 @@ class BoundaryManager {
       return
     }
     const existing = await this.read(key)
-    if (existing?.origin === 'manual') return
     const segments = existing?.assetRevision === input.assetRevision ? (existing.segments || []).slice() : []
     const current = input.tracks.findIndex((t) => input.currentTime >= t.startOffset && input.currentTime < t.startOffset + t.duration)
     const ordered = input.tracks.slice(Math.max(0, current), Math.max(0, current) + 2)
+    const validTemplates = []
+    for (const template of input.templates || []) {
+      if (template.sourceSignature && (await this.sourceIdentity.inspect({ metadata: { path: template.sourcePath } })).signature !== template.sourceSignature) continue
+      validTemplates.push(template)
+    }
     // Current tail and next head first. Remaining tracks stay unanalysed and playable.
     for (const track of ordered)
       for (const side of ['outro', 'intro']) {
         if (this.closed) return
         if (!input.templates?.length) continue
-        const templates = input.templates.filter((template) => template.kind === side && template.groupId === input.itemId)
+        const templates = validTemplates.filter((template) => template.kind === side && template.groupId === input.itemId)
         if (!templates.length) continue
         const { start, features } = await this.decode(track, side)
         const hits = await this.compute('match', { features, templates })
@@ -233,10 +269,13 @@ class BoundaryManager {
             to = from + hit.length
           if (from < 0 || to > input.duration || to - from >= input.duration) continue
           const segmentId = hash([track.ino, template.id, from, to])
+          if (segments.length >= 10000) continue
           if (segments.some((s) => s.id === segmentId)) continue
           segments.push({ id: segmentId, fileId: track.ino, sourceStart: start + hit.offset, sourceEnd: start + hit.offset + hit.length, start: from, end: to, kind: side, reviewStatus: 'pending', evidence: { templateId: template.id, score: hit.score, detectorVersion: 'pcm8k-fingerprint-v1' } })
         }
       }
+    if (input.sourceTracks && (await this.sourceEnvelope(input.sourceTracks, input.currentTime)).assetRevision !== input.assetRevision) return
+    job.allowManualMerge = true
     await this.commitDetector(job, {
       version: 1,
       itemId: input.itemId,

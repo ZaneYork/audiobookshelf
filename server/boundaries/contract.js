@@ -9,9 +9,8 @@ function validate(manifest, expectedRevision, duration) {
     coverage = 0
   const ids = new Set()
   for (const s of segments) {
-    if (typeof s.id !== 'string' || !s.id || ids.has(s.id) || !['intro', 'outro'].includes(s.kind) || !['approved', 'pending', 'rejected'].includes(s.reviewStatus) || !Number.isFinite(s.start) || !Number.isFinite(s.end) || s.start < end || s.start < 0 || s.end <= s.start || s.end > duration) throw new Error('Invalid boundary interval')
-    end = s.end
-    coverage += s.end - s.start
+    if (typeof s.id !== 'string' || !s.id || ids.has(s.id) || !['intro', 'outro'].includes(s.kind) || !['approved', 'pending', 'rejected'].includes(s.reviewStatus) || !Number.isFinite(s.start) || !Number.isFinite(s.end) || s.start < 0 || s.end <= s.start || s.end > duration || (s.reviewStatus === 'approved' && s.start < end)) throw new Error('Invalid boundary interval')
+    if (s.reviewStatus === 'approved') { end = s.end; coverage += s.end - s.start }
     ids.add(s.id)
   }
   if (coverage >= duration) throw new Error('Cannot skip all content')

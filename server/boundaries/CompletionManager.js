@@ -1,6 +1,5 @@
 const Database = require('../Database')
 const SocketAuthority = require('../SocketAuthority')
-const { revision } = require('./contract')
 const { getBoundaryManager } = require('./BoundaryManager')
 const { nextEpisode } = require('./nextEpisode')
 const { isDeepStrictEqual } = require('node:util')
@@ -57,8 +56,8 @@ class CompletionManager {
         return { receipt: this.receipt(existing), progress: existing.after, next: await this.optionalNext(user, item, session.episodeId) }
       }
       const item = await this.source(user, session.libraryItemId, session.episodeId)
-      const tracks = item.getTrackList(session.episodeId), assetRevision = revision(tracks)
       const manifest = await getBoundaryManager().get(item, session.episodeId, 0, input.from)
+      const assetRevision = manifest.assetRevision
       if (input.assetRevision !== assetRevision || input.manifestRevision !== manifest.manifestRevision || !manifest.enabled || manifest.state !== 'ready') fail(409, 'Boundary revision changed')
       const approved = manifest.segments.filter(s => s.reviewStatus === 'approved').sort((a,b) => a.start - b.start)
       const segment = approved.find(s => s.id === input.segmentId && s.kind === 'outro')
@@ -92,7 +91,7 @@ class CompletionManager {
       const action = await Database.sequelize.models.boundaryAction.findOne({ where: { id: actionId, userId: user.id } })
       if (!action) fail(404, 'Receipt unavailable')
       const item = await this.source(user, action.libraryItemId, action.episodeId)
-      if (revision(item.getTrackList(action.episodeId)) !== action.assetRevision) fail(409, 'Source revision changed')
+      if ((await getBoundaryManager().sourceEnvelope(item.getTrackList(action.episodeId), action.from)).assetRevision !== action.assetRevision) fail(409, 'Source revision changed')
       if (action.undoneAt) {
         const progress = await Database.mediaProgressModel.findOne({ where: { userId: user.id, mediaItemId: action.mediaItemId } })
         if (!isDeepStrictEqual(snapshot(progress), action.after)) fail(409, 'Progress changed after Undo')
