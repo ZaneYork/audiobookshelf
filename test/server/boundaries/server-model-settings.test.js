@@ -9,8 +9,9 @@ describe('Formal server-global model configuration',()=>{
   const saved=await manager.llm.save(input());assert.equal(saved.protocol,'openai-chat-completions');assert.equal(saved.connectionTest.state,'not-tested');assert.equal('apiKey' in saved,false)
   manager.close();manager=new BoundaryManager(dir);const reopened=await manager.llm.get();assert.equal(reopened.revision,saved.revision);assert.equal(reopened.hasApiKey,true)
   const calls=[];manager.llm.request=async(config,payload)=>{assert.equal(config.apiKey,'dummy-central-key');calls.push(payload);return {classification:'body'}}
-  for(const bookId of ['book-a','book-b']){const context=await manager.llm.context();assert.equal(context.identity,'configured-llm-'+saved.revision);await context.judge({bookId,inputId:bookId,instruction:'fixture-only'})}
-  assert.equal(calls.length,2);assert.ok(calls.every(p=>p.model==='dummy-model'))
+  const identities=new Set()
+  for(const bookId of ['book-a','book-b']){const context=await manager.llm.context();assert.ok(context.identity.startsWith('configured-llm-'+saved.revision+'-'));identities.add(context.identity);await context.judge({bookId,inputId:bookId,instruction:'fixture-only'})}
+  assert.equal(identities.size,1);assert.equal(calls.length,2);assert.ok(calls.every(p=>p.model==='dummy-model'&&p.max_tokens===32768))
   await assert.rejects(()=>manager.llm.save(input(saved.revision,{protocol:'unsupported'})),/protocol/)
  })
  it('reuses the existing formal configuration path without copying legacy credentials',async()=>{

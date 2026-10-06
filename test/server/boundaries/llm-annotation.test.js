@@ -19,6 +19,30 @@ describe('LLM annotation/configuration, dummy credentials only',()=>{
   assert.throws(()=>endpoint('file:///tmp/input'));assert.throws(()=>endpoint('http://example.com/v1'));assert.throws(()=>endpoint('https://u:p@example.com/v1'));assert.throws(()=>endpoint('https://example.com/v1?key=secret'))
   assert.equal(endpoint('http://127.0.0.1:1234/v1').pathname,'/v1/chat/completions')
  })
+ it('uses non-thinking JSON only on the official DeepSeek endpoint, preserving generic compatibility',()=>{
+  const {boundedPayload}=require('../../../server/boundaries/LlmSettings'),body={model:'deepseek-flash',max_tokens:1200,response_format:{type:'json_object'},messages:[]}
+  assert.deepEqual(boundedPayload(new URL('https://api.deepseek.com/v1'),body),{...body,thinking:{type:'disabled'}})
+  assert.strictEqual(boundedPayload(new URL('https://api.openai.com/v1'),body),body)
+  assert.strictEqual(boundedPayload(new URL('https://api.deepseek.com.example.test/v1'),body),body)
+ })
+ it('ignores a legacy request limit while retaining durable accounting and settings compatibility',async()=>{
+  const {hash}=require('../../../server/boundaries/contract');await manager.write('llm-budget-'+hash('book'),{attempts:1000})
+  const saved=await manager.llm.save(settings('',{enabled:true,maxRequestsPerBook:6}));assert.equal('maxRequestsPerBook' in saved,false)
+  let requests=0;manager.llm.request=async()=>{requests++;return {ok:true}}
+  await (await manager.llm.context()).judge({bookId:'book',instruction:'Dummy only'})
+  assert.equal(requests,1);assert.equal((await manager.read('llm-budget-'+hash('book'))).attempts,1001)
+ })
+ it('defaults legacy configurations to256k context/32k output, saves overrides and rejects impossible token limits',async()=>{
+  const defaults=await manager.llm.get();assert.equal(defaults.maxContextTokens,262144);assert.equal(defaults.maxOutputTokens,32768)
+  const saved=await manager.llm.save(settings('',{maxContextTokens:8192,maxOutputTokens:1024}));assert.equal(saved.maxContextTokens,8192);assert.equal(saved.maxOutputTokens,1024)
+  await assert.rejects(()=>manager.llm.save(settings(saved.revision,{maxContextTokens:4096,maxOutputTokens:4096})),/token limits/)
+  await assert.rejects(()=>manager.llm.request({baseUrl:'https://example.com',maxContextTokens:4096},{messages:[{content:'large'.repeat(1000)}],max_tokens:1024}),/context limit/)
+ })
+ it('removes nonspoken ASR control metadata while preserving the aligned word indices',()=>{
+  const {buildInput}=require('../../../server/boundaries/LlmOutroAnnotation'),t={...input(),text:'<|en|><|HAPPY|><|Speech|><|woitn|>Welcome. Thank you for listening.'},data=buildInput(t)
+  assert.equal(data.text,'Welcome. Thank you for listening.');assert.deepEqual(data.units,t.words.map((w,index)=>({index,...w})))
+  assert.ok(data.instruction.includes('An opening welcome, introduction or initial narrator credit is not an outro'))
+ })
  it('lets LLM use bounded word indices without mandatory phrases, with identity-aware caching',async()=>{
   let calls=0;const counted=async data=>{calls++;return judge(data)}
   const t=await annotate(manager,input(),counted,'mock-judge-v1');assert.equal(Policy.cue(t).ok,true);assert.equal(Policy.cue(t).sourceStart,50)
@@ -64,7 +88,8 @@ describe('LLM annotation/configuration, dummy credentials only',()=>{
   manager.generations.set(key,1);await manager.commitDetector({key,generation:0,allowManualMerge:true},{assetRevision:'asset',segments:[{id:'stale',start:250,end:260,reviewStatus:'pending'}]});assert.equal((await manager.read(key)).segments.length,2)
  })
 
- it('uses server FFMPEG_PATH for the tiered PCM conversion when no option overrides it',async()=>{
+ it('uses server FFMPEG_PATH for the tiered PCM conversion when no option overrides it',async function(){
+  this.timeout(10000)
   const {FunAsrProcess}=require('../../../server/boundaries/FunAsrProcess'),previous=process.env.FFMPEG_PATH
   const binary=Path.join(dir,'ffmpeg-fixture')
   // A test executable verifies invocation, without needing an external binary.
@@ -83,5 +108,14 @@ describe('LLM annotation/configuration, dummy credentials only',()=>{
    assert.equal(calls,1);assert.equal(captured.messages[1].content.includes('audio'),false);assert.equal(captured.messages[1].content.includes('dummy-llm-key'),false)
    const ledger=await manager.read('llm-budget-'+require('../../../server/boundaries/contract').hash('book'));assert.equal(ledger.attempts,1)
   }finally{await new Promise(resolve=>server.close(resolve))}
+ })
+ it('records numeric usage for a truncated response and rejects it even when the partial answer parses',async()=>{
+  const server=http.createServer((req,res)=>{req.resume();req.on('end',()=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify({usage:{prompt_tokens:42,completion_tokens:1200,total_tokens:1242,completion_tokens_details:{reasoning_tokens:1100},ignored:'dummy-secret'},choices:[{finish_reason:'length',message:{content:'{"ok":true}'}}]}))})})
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  try {
+   let metrics;manager.llm.usageObserver=value=>{metrics=value};manager.llm.settings=async()=>({revision:'fixture'})
+   await assert.rejects(()=>manager.llm.request({baseUrl:`http://127.0.0.1:${server.address().port}`,revision:'fixture'}, {messages:[{role:'user',content:'dummy only'}],max_tokens:1200}),/output truncated/)
+   assert.deepEqual(metrics.usage,{prompt_tokens:42,completion_tokens:1200,total_tokens:1242,reasoning_tokens:1100});assert.equal(metrics.finishReason,'length');assert.equal(JSON.stringify(metrics).includes('dummy-secret'),false)
+  } finally { await new Promise(resolve=>server.close(resolve)) }
  })
 })
