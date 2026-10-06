@@ -19,6 +19,7 @@ class FunAsrProcess {
     if (this.child) return
     if (this.owner.closed || !this.configured) throw Error('Local tiered ASR unavailable')
     const args = [this.options.worker, '--models-root', this.options.modelsRoot, '--threads', '4']
+    if (this.options.diagnoseCif === true) args.push('--diagnose-cif')
     const child = process.platform === 'win32'
       ? spawn(this.options.python, args, { stdio: ['pipe', 'pipe', 'pipe'] })
       : spawn('/usr/bin/nice', ['-n', '10', this.options.python, ...args], { stdio: ['pipe', 'pipe', 'pipe'] })
@@ -62,6 +63,9 @@ class FunAsrProcess {
     const directory = Path.join(this.options.modelsRoot, stage === 'sensevoice-small' ? 'FunAudioLLM-SenseVoiceSmall' : 'funasr-paraformer-zh')
     const manifest = JSON.parse(await fs.readFile(Path.join(directory, 'pinned-files.json'), 'utf8'))
     const files = [this.options.worker, this.options.python, Path.join(directory,'pinned-files.json'), ...manifest.files.map(row => Path.join(directory,row.file))]
+    const alignmentHelper = Path.join(Path.dirname(this.options.worker), 'cif_alignment.py')
+    try { await fs.access(alignmentHelper); files.push(alignmentHelper) } catch (error) { if (error.code !== 'ENOENT') throw error }
+    if (Path.basename(this.options.worker) === 'local-ctc-align.py') files.push(Path.join(Path.dirname(this.options.worker), 'local-funasr-transcribe.py'))
     const stats = await Promise.all(files.map(file => fs.stat(file)))
     const stamp = JSON.stringify(stats.map(stat => [stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs]))
     if (this.identityStamps.has(stage) && this.identityStamps.get(stage) !== stamp) { this.stop(Error('Local model changed')); this.identityStamps.clear() }

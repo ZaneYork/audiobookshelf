@@ -2,36 +2,66 @@ const { hash } = require('./contract')
 const Budget = require('./WindowBudget')
 const Policy = require('./TieredOutroPolicy')
 const Robust = require('./RobustPatterns')
+const { CtcAlignment } = require('./CtcAlignment')
 const { FunAsrProcess, STAGES } = require('./FunAsrProcess')
 class TieredOutro {
   constructor(automatic, options) {
     this.automatic = automatic
     this.provider = new FunAsrProcess(options, automatic.manager)
     this.options = options
+    this.aligner = new CtcAlignment(automatic, options)
   }
   get configured() { return this.provider.configured }
-  close() { this.provider.close() }
-  async identity() { const ids = []; for (const stage of STAGES) ids.push(await this.provider.identity(stage)); return hash([Policy.VERSION, require('./LlmOutroAnnotation').VERSION, this.options.semanticJudgeIdentity || (await this.automatic.manager.llm?.context())?.identity || null, ...ids]) }
+  close() { this.provider.close(); this.aligner.close() }
+  async identity() { const ids = []; for (const stage of STAGES) ids.push(await this.provider.identity(stage)); return hash([Policy.VERSION, require('./LlmOutroAnnotation').VERSION, this.options.semanticJudgeIdentity || (await this.automatic.manager.llm?.context())?.identity || null, ...ids, this.aligner.configured ? await this.aligner.identity() : null]) }
   async annotate(transcript, context) {
     try { return await require('./LlmOutroAnnotation').annotate(this.automatic.manager, transcript, context?.judge, context?.identity) }
     catch { return { ...transcript, semanticAnnotation: { classification: 'uncertain', executable: false, reason: 'Configured semantic annotator unavailable or result invalid' } } }
   }
-  async transcript(item, unit, range, assetRevision, stage, purpose = 'terminal-default-window') {
-    const manager = this.automatic.manager, proofs = []
-    for (const part of unit.parts) proofs.push([part.fileId, (await manager.sourceIdentity.inspect(part.track)).signature])
+  async cacheIdentity(unit, assetRevision, stage) {
+    const proofs = []
+    for (const part of unit.parts) proofs.push([part.fileId, (await this.automatic.manager.sourceIdentity.inspect(part.track)).signature])
     const modelId = await this.provider.identity(stage)
+    return { proofs, modelId, windowsKey: 'tiered-asr-windows-' + hash([assetRevision, proofs, unit.id, modelId]) }
+  }
+  async rememberWindow(info, id, range, transcript) {
+    if (!transcript.realInference || (!transcript.alignmentValid && !this.aligner.configured)) return
+    const manager = this.automatic.manager
+    const update = rows => rows?.some(row => row.id === id) ? undefined : [...(rows || []), { id, range }].slice(-16)
+    if (manager.transact) await manager.transact(info.windowsKey, update)
+    else { const value = update(await manager.read(info.windowsKey)); if (value) await manager.write(info.windowsKey, value) }
+  }
+  async cachedWindow(unit, assetRevision, stage, outer, mustCover = null) {
+    const manager = this.automatic.manager, info = await this.cacheIdentity(unit, assetRevision, stage)
+    const entries = ((await manager.read(info.windowsKey)) || []).filter(row => Array.isArray(row.range) && row.range.length === 2 && row.range.every(Number.isFinite) && row.range[0] >= outer[0] && row.range[1] === outer[1] && row.range[1] > row.range[0] && row.range[1]-row.range[0] <= Budget.DEFAULT_WINDOW && (mustCover ? row.range[0] > outer[0] && row.range[0] <= mustCover[0] : row.range[1]-row.range[0] >= Math.min(20,outer[1]-outer[0]))).sort((a,b) => a.range[0]-b.range[0])
+    for (const row of entries) {
+      const key = 'tiered-asr-' + hash([assetRevision, info.proofs, unit.id, row.range, info.modelId])
+      if (row.id !== key) continue
+      const value = await manager.read(key)
+      if (value?.id === key && value.modelId === info.modelId && value.unitId === unit.id && value.start === row.range[0] && value.end === row.range[1] && value.realInference && (value.alignmentValid || this.aligner.configured) && Math.abs(value.duration-(row.range[1]-row.range[0]))<=.02) return { range: row.range, transcript: value }
+    }
+    return null
+  }
+  async transcript(item, unit, range, assetRevision, stage, purpose = 'terminal-default-window') {
+    const manager = this.automatic.manager, info = await this.cacheIdentity(unit, assetRevision, stage), { proofs, modelId } = info
     // An overlapping confirmation is a new model input and consumes work.
     // Unique source seconds still deduplicate in the original book ledger.
     const key = 'tiered-asr-' + hash([assetRevision, proofs, unit.id, range, modelId])
     const cached = await manager.read(key)
-    if (cached) return cached
+    if (cached) { await this.rememberWindow(info, key, range, cached); return cached }
     await this.automatic.charge(item, unit, 'outro', range, true)
     const pcm = await this.automatic.pcm(unit, range)
     const result = await this.provider.transcribe(stage, pcm, range[1] - range[0], manager.directory)
     if (result.modelId !== modelId) throw Error('Local ASR identity changed')
     const value = { ...result, id: key, unitId: unit.id, kind: 'outro', start: range[0], end: range[1], purpose }
     await manager.write(key, value)
+    await this.rememberWindow(info, key, range, value)
     return value
+  }
+  async align(item, unit, transcript, assetRevision, stage) {
+    if (stage !== 'paraformer-zh' || !this.aligner.configured) return transcript
+    try { return await this.aligner.align(item, unit, transcript, assetRevision) }
+    catch (error) { return { ...transcript, alignmentRecovery: { available: false, reason: /budget|limit/i.test(error.message || '') ? 'alignment-budget-exhausted' : 'alignment-unavailable' } } }
   }
   async prepareRecovery(item, row, assetRevision, window) {
     const planned = Policy.recoveryWindow(window)
@@ -45,11 +75,15 @@ class TieredOutro {
     return { available: true, trigger: 'poor-short-confirmation', stage, full, clip, window: planned }
   }
   async confirm(item, row, assetRevision, context, prepared = null) {
-    const window = prepared?.available && prepared.stage === row.transcriptionStage ? prepared.window : Policy.confirmationWindow(row.transcript)
+    let window = prepared?.available && prepared.stage === row.transcriptionStage ? prepared.window : Policy.confirmationWindow(row.transcript)
     if (!window.ok) return { overlap: { ok: false, reason: window.reason }, window }
     try {
-      const range = [row.range[0] + window.offset, row.range[0] + window.end]
-      const clip = await this.annotate({ ...(prepared?.available && prepared.stage === row.transcriptionStage ? prepared.clip : await this.transcript(item, row.unit, range, assetRevision, row.transcriptionStage, 'overlap-boundary-confirmation')), bookId: item.id }, context)
+      let range = [row.range[0] + window.offset, row.range[0] + window.end]
+      const reused = !prepared?.available && await this.cachedWindow(row.unit, assetRevision, row.transcriptionStage, row.range, range)
+      if (reused) { range = reused.range; window = { ...window, offset: range[0]-row.range[0], end: range[1]-row.range[0], duration: range[1]-range[0], reusedIndependentInput: true } }
+      const raw = prepared?.available && prepared.stage === row.transcriptionStage ? prepared.clip : reused?.transcript || await this.transcript(item, row.unit, range, assetRevision, row.transcriptionStage, 'overlap-boundary-confirmation')
+      const aligned = await this.align(item, row.unit, raw, assetRevision, row.transcriptionStage)
+      const clip = await this.annotate({ ...aligned, purpose: 'overlap-boundary-confirmation', bookId: item.id }, context)
       const result = { clip, window, overlap: { ...Policy.overlapStable(row.transcript, clip, window.offset), transcriptId: clip.id, offset: window.offset } }
       if (prepared?.available) return { ...result, contextRecovery: prepared }
       const poor = !clip.alignmentValid || clip.semanticAnnotation?.verifiedInputId && ['low', 'uncertain'].includes(clip.semanticAnnotation.transcriptionQuality)
@@ -72,8 +106,14 @@ class TieredOutro {
     let prepared = null
     try {
       for (const stage of STAGES) {
-        const range = Budget.plan(unit, 'outro'), transcript = await this.annotate({ ...(prepared?.stage === stage ? prepared.full : await this.transcript(item, unit, range, assetRevision, stage)), bookId: item.id }, context)
-        const row = { unit, range, transcript, transcriptionStage: stage }; stages.push({ stage, transcript, preparedRecovery: prepared?.stage === stage ? prepared : null })
+        let range = Budget.plan(unit, 'outro')
+        const cached = !prepared && await this.cachedWindow(unit, assetRevision, stage, range)
+        const next = STAGES[STAGES.indexOf(stage)+1]
+        if (!cached && !prepared && next && await this.cachedWindow(unit, assetRevision, next, range)) { stages.push({ stage, skipped: 'reuse-cached-upgraded-transcript' }); continue }
+        if (cached) range = cached.range
+        const raw = prepared?.stage === stage ? prepared.full : cached?.transcript || await this.transcript(item, unit, range, assetRevision, stage)
+        const transcript = await this.annotate({ ...await this.align(item, unit, raw, assetRevision, stage), bookId: item.id }, context)
+        const row = { unit, range, transcript, transcriptionStage: stage }; stages.push({ stage, range, transcript, preparedRecovery: prepared?.stage === stage ? prepared : null })
         if (!transcript.alignmentValid || ['low', 'uncertain'].includes(transcript.semanticAnnotation?.transcriptionQuality)) continue
         if (!transcript.semanticAnnotation?.verifiedInputId) return { ok: false, reason: 'semantic-annotation-unavailable', retryable: true, stages }
         const c = Policy.cue(transcript)
@@ -103,7 +143,7 @@ class TieredOutro {
       for (const unit of support) {
         const prior = firstRows?.find(row => row.unitId === unit.id)
         if (prior && !needsUpgrade(prior)) { rows.push({ ...prior, reusedSmallModel: true }); continue }
-        const range = Budget.plan(unit, 'outro'), transcript = await this.annotate({ ...await this.transcript(item, unit, range, assetRevision, stage), bookId: item.id }, context)
+        const range = Budget.plan(unit, 'outro'), transcript = await this.annotate({ ...await this.align(item, unit, await this.transcript(item, unit, range, assetRevision, stage), assetRevision, stage), bookId: item.id }, context)
         const match = pattern && Robust.matchEdge(windows.find((w) => w.unit.id === unit.id), pattern)
         rows.push({ unitId: unit.id, unit, range, transcript, transcriptionStage: stage, acousticStart: match ? match.start - range[0] : null })
       }

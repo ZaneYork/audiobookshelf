@@ -4,6 +4,7 @@ Each request supplies a local mono16k PCM WAV<=180s. Model directories are
 pinned explicitly, not aliases; no VAD or punc model/network download is used.
 """
 import argparse,contextlib,gc,hashlib,json,math,os,pathlib,resource,socket,sys,time,wave
+from cif_alignment import install as install_cif_fix, VERSION as CIF_ALIGNMENT_VERSION
 def sha(p):
  h=hashlib.sha256()
  with p.open('rb') as f:
@@ -31,10 +32,10 @@ def aligned_result(raw,duration,stage,captured):
  if reason:aligned=[]
  return {'provider':stage+'-local','realInference':True,'text':raw.get('text',''),'raw':raw,'words':aligned,
    'alignmentValid':not reason and bool(aligned),'alignmentReason':reason,'alignmentComplete':not reason and not truncated,'excludedTerminalUnits':truncated,'originalAlignmentWords':words,'timestampUnits':'milliseconds in raw, seconds in words',
-   'alignmentMethod':'CTC forced alignment to model hypothesis' if stage=='sensevoice-small' else 'CIF model token timestamp prediction',
+   'alignmentMethod':'CTC forced alignment to model hypothesis' if stage=='sensevoice-small' else 'CIF model timestamps with verified alpha/peak argument order',
    'tokenProbabilityAvailable':False,'displayTextUsedToIndexAlignment':False}
 def main():
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('--models-root',type=pathlib.Path,required=True);p.add_argument('--threads',type=int,default=4);a=p.parse_args()
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--models-root',type=pathlib.Path,required=True);p.add_argument('--threads',type=int,default=4);p.add_argument('--diagnose-cif',action='store_true');a=p.parse_args()
  if a.threads not in range(1,9):raise ValueError('CPU thread bound')
  # Set before importing toolkit/hub libraries. Local input and model paths,
  # no remote aliases/token discovery or update checks are involved.
@@ -60,6 +61,8 @@ def main():
   import funasr
   from funasr import AutoModel
   from funasr.utils import postprocess_utils
+  from funasr.models.paraformer import model as paraformer_module
+  cif_observations=install_cif_fix(paraformer_module,funasr.__version__,a.diagnose_cif)
  captured=[];original_post=postprocess_utils.sentence_postprocess
  def post(*args,**kwargs):
   result=original_post(*args,**kwargs)
@@ -84,7 +87,9 @@ def main():
     code_hash={n:sha(code/n) for n in paths}
     identity={'modelRepository':manifest['repository'],'modelRevision':manifest['revision'],'funasrVersion':funasr.__version__,
       'torchVersion':torch.__version__,'modelFiles':{r['file']:r['sha256'] for r in manifest['files']},'toolkitCodeSHA256':code_hash,
-      'workerSHA256':sha(pathlib.Path(__file__)),'device':'cpu','threads':a.threads,'trustRemoteCode':False,'useITN':False,'VAD':False,'punctuationModel':False}
+      'workerSHA256':sha(pathlib.Path(__file__)),'alignmentPolicy':'sensevoice-native-ctc-v1' if stage=='sensevoice-small' else CIF_ALIGNMENT_VERSION,
+      'alignmentHelperSHA256':sha(pathlib.Path(__file__).with_name('cif_alignment.py')),
+      'device':'cpu','threads':a.threads,'trustRemoteCode':False,'useITN':False,'VAD':False,'punctuationModel':False}
     identity['modelId']=stage+'-'+hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest();identities[stage]=identity
    if request.get('op')=='identity':
     print(json.dumps({'requestId':request.get('requestId'),'modelId':identities[stage]['modelId'],'identity':identities[stage]},ensure_ascii=False),flush=True);continue
@@ -101,11 +106,13 @@ def main():
     with contextlib.redirect_stdout(sys.stderr):
      loaded=AutoModel(model=str(directory),device='cpu',ncpu=a.threads,trust_remote_code=False,disable_update=True,disable_pbar=True,log_level='ERROR')
     cold=time.monotonic()-start;active=stage
-   start=time.monotonic();before=resource.getrusage(resource.RUSAGE_SELF);captured.clear()
+   start=time.monotonic();before=resource.getrusage(resource.RUSAGE_SELF);captured.clear();cif_observations.clear()
    with contextlib.redirect_stdout(sys.stderr),torch.inference_mode():
     raw=loaded.generate(input=str(wav),language='zh',use_itn=False,output_timestamp=True,pred_timestamp=True,batch_size=1,disable_pbar=True)[0]
    inference=time.monotonic()-start;after=resource.getrusage(resource.RUSAGE_SELF)
    result=aligned_result(raw,duration,stage,captured)
+   result['alignmentPolicy']=identities[stage]['alignmentPolicy']
+   if stage=='paraformer-zh':result['cifDiagnostics']=list(cif_observations)
    result.update(requestId=request.get('requestId'),duration=duration,modelId=identities[stage]['modelId'],identity=identities[stage],
       pythonNetworkAccessBlocked=True,networkConnectionAttemptsRefused=len(network_attempts),
       resource={'coldModelLoadSeconds':cold,'inferenceAndAlignmentWallSeconds':inference,

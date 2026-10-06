@@ -99,3 +99,37 @@ describe('Selective ASR upgrade from LLM quality', () => {
     const f=fixture({}),original=f.tiered.provider.transcribe;f.tiered.provider.transcribe=async(stage,pcm)=>({...await original(stage,pcm),alignmentValid:!(stage==='sensevoice-small'&&pcm.toString()==='a')});await f.run();assert.deepEqual(f.calls.at(-1),['paraformer-zh','a']);assert.equal(f.calls.length,4)
   })
 })
+
+describe('Corrected-model cached tail reuse', () => {
+  const fixture=()=>{
+    const cache=new Map(),automatic={manager:{read:async k=>cache.get(k),write:async(k,v)=>cache.set(k,v),sourceIdentity:{inspect:async()=>({signature:'source'})}},charge:async()=>{throw Error('Unexpected inference charge')},pcm:async()=>{throw Error('Unexpected decode')}}
+    const tiered=new TieredOutro(automatic,{}),unit={id:'u',start:0,end:100,eligible:true,parts:[{fileId:'file',track:{}}]}
+    tiered.provider.identity=async stage=>stage+'-corrected'
+    return {tiered,unit,cache}
+  }
+  it('indexes genuine cached 55/50 inputs and chooses distinct covering confirmation without reinference',async()=>{
+    const {tiered,unit,cache}=fixture(),{hash}=require('../../../server/boundaries/contract')
+    for(const range of [[45,100],[50,100]]){
+      const info=await tiered.cacheIdentity(unit,'asset','paraformer-zh'),id='tiered-asr-'+hash(['asset',info.proofs,unit.id,range,info.modelId])
+      cache.set(id,{id,modelId:info.modelId,unitId:unit.id,start:range[0],end:range[1],duration:range[1]-range[0],realInference:true,alignmentValid:true})
+      await tiered.transcript({},unit,range,'asset','paraformer-zh')
+    }
+    assert.deepEqual((await tiered.cachedWindow(unit,'asset','paraformer-zh',[40,100])).range,[45,100])
+    assert.deepEqual((await tiered.cachedWindow(unit,'asset','paraformer-zh',[45,100],[85,99])).range,[50,100])
+    assert.equal(await tiered.cachedWindow(unit,'changed-asset','paraformer-zh',[40,100]),null)
+  })
+  it('returns budget exhaustion without a second inference or substituting unsupported text',async()=>{
+    const {tiered,unit}=fixture(),raw={alignmentValid:false,text:'original'}
+    tiered.aligner={configured:true,align:async()=>{throw Error('ASR work budget exhausted')}}
+    const result=await tiered.align({},unit,raw,'asset','paraformer-zh')
+    assert.equal(result.text,'original');assert.equal(result.alignmentValid,false);assert.equal(result.alignmentRecovery.reason,'alignment-budget-exhausted')
+  })
+  it('keeps unsupported forced alignment inert even if native diagnostic hypothesis has timestamps',async()=>{
+    const {CtcAlignment}=require('../../../server/boundaries/CtcAlignment'),{hash}=require('../../../server/boundaries/contract'),cache=new Map(),unit={id:'u',parts:[{fileId:'f',track:{}}]},raw={id:'raw',modelId:'pa',text:'original',start:0,end:55,duration:55}
+    const manager={sourceIdentity:{inspect:async()=>({signature:'s'})},read:async k=>cache.get(k)},automatic={manager,charge:async()=>{throw Error('Unexpected reserve')}}
+    const aligner=new CtcAlignment(automatic,{});aligner.identity=async()=> 'ctc'
+    const key='tiered-ctc-'+hash(['asset',[['f','s']],unit.id,raw.id,raw.text,[raw.start,raw.end],'ctc'])
+    cache.set(key,{ctcAlignment:{result:{text:'original',alignmentValid:false,words:[],native:{text:'worse',alignmentValid:true}}}})
+    const result=await aligner.align({},unit,raw,'asset');assert.equal(result.text,'original');assert.equal(result.alignmentValid,false);assert.equal(result.ctcAlignment.mode,'forced')
+  })
+})
