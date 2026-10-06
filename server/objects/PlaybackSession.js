@@ -41,6 +41,7 @@ class PlaybackSession {
     this.stream = null
     this.assetRevision = null
     this.skipManifest = null
+    this.skipManualReplayTime = null
     // Used for share sessions
     this.shareSessionId = null
     this.mediaItemShareId = null
@@ -87,6 +88,7 @@ class PlaybackSession {
    */
   toJSONForClient(libraryItem) {
     return {
+      skipManualReplayTime: this.skipManualReplayTime,
       id: this.id,
       userId: this.userId,
       libraryId: this.libraryId,
@@ -120,6 +122,8 @@ class PlaybackSession {
   }
 
   construct(session) {
+    this.assetRevision = session.assetRevision || null
+    this.skipManualReplayTime = session.skipManualReplayTime ?? null
     this.id = session.id
     this.userId = session.userId
     this.libraryId = session.libraryId || null

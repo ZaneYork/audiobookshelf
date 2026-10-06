@@ -334,6 +334,19 @@ export default class PlayerHandler {
       })
   }
 
+  async flushBoundaryProgress(currentTime) {
+    const sessionId = this.currentSessionId
+    const timeListened = Math.max(0, Math.floor(this.listeningTimeSinceSync))
+    this.listeningTimeSinceSync = 0
+    this.lastSyncTime = currentTime
+    try {
+      await this.ctx.$axios.$post(`/api/session/${sessionId}/sync`, {currentTime, timeListened})
+    } catch (error) {
+      if (this.currentSessionId === sessionId) this.listeningTimeSinceSync += timeListened
+      throw error
+    }
+  }
+
   stopPlayInterval() {
     clearInterval(this.playInterval)
     this.playInterval = null

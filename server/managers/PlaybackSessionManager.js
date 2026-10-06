@@ -128,6 +128,9 @@ class PlaybackSessionManager {
     // TODO: Combine libraryItem query with library query
     const libraryItem = await Database.libraryItemModel.getExpandedById(sessionJson.libraryItemId)
     const episode = sessionJson.episodeId && libraryItem && libraryItem.isPodcast ? libraryItem.media.podcastEpisodes.find((pe) => pe.id === sessionJson.episodeId) : null
+    const validReplay = libraryItem && Number.isFinite(sessionJson.skipManualReplayTime) && sessionJson.skipManualReplayTime >= 0 &&
+      sessionJson.skipManualReplayTime < sessionJson.duration && sessionJson.assetRevision === require('../boundaries/contract').revision(libraryItem.getTrackList(sessionJson.episodeId))
+    if (!validReplay) sessionJson.skipManualReplayTime = null
     if (!libraryItem || (libraryItem.isPodcast && !episode)) {
       Logger.error(`[PlaybackSessionManager] syncLocalSession: Media item not found for session "${sessionJson.displayTitle}" (${sessionJson.id})`)
       return {
@@ -238,7 +241,8 @@ class PlaybackSessionManager {
           episodeId: session.episodeId,
           ...session.mediaProgressObject,
           markAsFinishedPercentComplete: library.librarySettings.markAsFinishedPercentComplete,
-          markAsFinishedTimeRemaining: library.librarySettings.markAsFinishedTimeRemaining
+          markAsFinishedTimeRemaining: library.librarySettings.markAsFinishedTimeRemaining,
+          ...(validReplay ? { isFinished: session.currentTime >= session.duration, boundaryManualReplay: true, markAsFinishedTimeRemaining: 0, markAsFinishedPercentComplete: 0 } : {})
         })
         result.progressSynced = !!updateResponse.mediaProgress
         if (result.progressSynced) {
@@ -252,7 +256,8 @@ class PlaybackSessionManager {
         episodeId: session.episodeId,
         ...session.mediaProgressObject,
         markAsFinishedPercentComplete: library.librarySettings.markAsFinishedPercentComplete,
-        markAsFinishedTimeRemaining: library.librarySettings.markAsFinishedTimeRemaining
+        markAsFinishedTimeRemaining: library.librarySettings.markAsFinishedTimeRemaining,
+        ...(validReplay ? { isFinished: session.currentTime >= session.duration, boundaryManualReplay: true, markAsFinishedTimeRemaining: 0, markAsFinishedPercentComplete: 0 } : {})
       })
       result.progressSynced = !!updateResponse.mediaProgress
       if (result.progressSynced) {
@@ -262,6 +267,12 @@ class PlaybackSessionManager {
 
     // Update user and emit socket event
     if (result.progressSynced) {
+      if (validReplay) {
+        userProgressForItem.extraData = { ...userProgressForItem.extraData,
+          boundaryManualReplayRevision: sessionJson.assetRevision, boundaryManualReplayTime: sessionJson.skipManualReplayTime }
+        userProgressForItem.changed('extraData', true)
+        await userProgressForItem.save()
+      }
       SocketAuthority.clientEmitter(user.id, 'user_item_progress_updated', {
         id: userProgressForItem.id,
         sessionId: session.id,
@@ -361,6 +372,9 @@ class PlaybackSessionManager {
       const boundaries = await require('../boundaries/BoundaryManager').getBoundaryManager().get(libraryItem, episodeId, 0, userStartTime)
       newPlaybackSession.assetRevision = boundaries.assetRevision
       newPlaybackSession.skipManifest = boundaries
+      if (userProgress && !userProgress.isFinished && userProgress.extraData?.boundaryManualReplayRevision === boundaries.assetRevision)
+        newPlaybackSession.skipManualReplayTime = userProgress.extraData.boundaryManualReplayTime
+      if (episodeId) await require('../boundaries/CompletionManager').next(user, libraryItem, episodeId)
     } catch { /* A missing/corrupt boundary cache never blocks playback. */ }
 
     this.sessions.push(newPlaybackSession)
@@ -377,6 +391,13 @@ class PlaybackSessionManager {
    * @returns {Promise<boolean>}
    */
   async syncSession(user, session, syncData) {
+    if (session.boundaryCompleted) {
+      // Completion is an explicit transaction. Late periodic callbacks may add only
+      // real listening time, and cannot reopen the source progress or change its end.
+      session.addListeningTime(Math.max(0, Number(syncData.timeListened) || 0))
+      await this.saveSession(session)
+      return true
+    }
     // TODO: Combine libraryItem query with library query
     const libraryItem = await Database.libraryItemModel.getExpandedById(session.libraryItemId)
     if (!libraryItem) {
@@ -402,7 +423,8 @@ class PlaybackSessionManager {
       currentTime: syncData.currentTime,
       progress: session.progress,
       markAsFinishedTimeRemaining: library.librarySettings.markAsFinishedTimeRemaining,
-      markAsFinishedPercentComplete: library.librarySettings.markAsFinishedPercentComplete
+      markAsFinishedPercentComplete: library.librarySettings.markAsFinishedPercentComplete,
+      ...(session.skipManualReplayTime != null ? { isFinished: syncData.currentTime >= session.duration, boundaryManualReplay: true, markAsFinishedTimeRemaining: 0, markAsFinishedPercentComplete: 0 } : {})
     })
     if (updateResponse.mediaProgress) {
       SocketAuthority.clientEmitter(user.id, 'user_item_progress_updated', {

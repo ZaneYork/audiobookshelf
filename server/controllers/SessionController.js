@@ -18,6 +18,30 @@ const ShareManager = require('../managers/ShareManager')
 class SessionController {
   constructor() {}
 
+  async completeBoundary(req, res) {
+    try { res.json(await require('../boundaries/CompletionManager').complete(req.user, req.playbackSession, req.body)) }
+    catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Completion failed' }) }
+  }
+
+  async nextEpisode(req, res) {
+    try {
+      if (req.playbackSession.userId !== req.user.id) return res.sendStatus(403)
+      const manager = require('../boundaries/CompletionManager')
+      const item = await manager.source(req.user, req.playbackSession.libraryItemId, req.playbackSession.episodeId)
+      res.json({ next: await manager.next(req.user, item, req.playbackSession.episodeId) })
+    } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Next episode unavailable' }) }
+  }
+
+  async undoBoundary(req, res) {
+    try {
+      const result = await require('../boundaries/CompletionManager').undo(req.user, req.params.id)
+      const session = this.playbackSessionManager.getSession(result.receipt.sessionId)
+      if (session?.userId === req.user.id) { session.boundaryCompleted = null; session.currentTime = result.currentTime; session.skipManualReplayTime = result.currentTime }
+      res.json(result)
+    }
+    catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Undo failed' }) }
+  }
+
   /**
    * GET: /api/sessions
    *

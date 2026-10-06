@@ -183,7 +183,10 @@ export default {
     }
   },
   methods: {
-    undoBoundary() { this.playerHandler.player?.undoBoundary?.(); this.lastBoundarySkip = null },
+    async undoBoundary() {
+      if (await this.playerHandler.player?.undoBoundary?.()) this.lastBoundarySkip = null
+      else this.$toast.error('Unable to undo: progress or source may have changed')
+    },
     mediaFinished(libraryItemId, episodeId) {
       // Play next item in queue
       if (!this.playerQueueItems.length || !this.$store.state.playerQueueAutoPlay) {

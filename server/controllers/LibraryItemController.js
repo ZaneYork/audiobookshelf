@@ -69,16 +69,17 @@ class LibraryItemController {
    */
   async getBoundaries(req, res) {
     const episodeId = req.query.episode || null
-    if (episodeId && !req.libraryItem.media.episodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
+    if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
     try {
-      res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().get(req.libraryItem, episodeId, 0, Number(req.query.currentTime) || 0))
+      const manifest = await require('../boundaries/BoundaryManager').getBoundaryManager().get(req.libraryItem, episodeId, 0, Number(req.query.currentTime) || 0)
+      res.json({ ...manifest, sourceFiles: req.libraryItem.getTrackList(episodeId).map(t => ({ filename: t.metadata?.filename || '', size: t.metadata?.size || 0, startOffset: t.startOffset, duration: t.duration, mtimeMs: t.metadata?.mtimeMs ?? null })) })
     } catch { res.status(503).json({ state: 'error', enabled: false, segments: [] }) }
   }
 
   async addBoundaryTemplate(req, res) {
     if (!req.user.isAdminOrUp) return res.sendStatus(403)
     const episodeId = req.query.episode || null
-    if (episodeId && !req.libraryItem.media.episodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
+    if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
     try {
       res.status(202).json(await require('../boundaries/BoundaryManager').getBoundaryManager().addTemplate(req.libraryItem, episodeId, req.body))
     } catch { res.status(400).json({ error: 'Invalid template interval' }) }
@@ -87,7 +88,7 @@ class LibraryItemController {
   async putBoundaries(req, res) {
     if (!req.user.isAdminOrUp) return res.sendStatus(403)
     const episodeId = req.query.episode || null
-    if (episodeId && !req.libraryItem.media.episodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
+    if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
     try {
       const manifest = await require('../boundaries/BoundaryManager').getBoundaryManager().put(req.libraryItem, episodeId, req.body)
       res.json(manifest)

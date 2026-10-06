@@ -242,6 +242,9 @@ class ApiRouter {
     this.router.post('/session/local-all', SessionController.syncLocalSessions.bind(this))
     // TODO: Update these endpoints because they are only for open playback sessions
     this.router.get('/session/:id', SessionController.openSessionMiddleware.bind(this), SessionController.getOpenSession.bind(this))
+    this.router.get('/session/:id/next', SessionController.openSessionMiddleware.bind(this), SessionController.nextEpisode.bind(this))
+    this.router.post('/session/:id/boundary-complete', SessionController.openSessionMiddleware.bind(this), SessionController.completeBoundary.bind(this))
+    this.router.post('/boundary-actions/:id/undo', SessionController.undoBoundary.bind(this))
     this.router.post('/session/:id/sync', SessionController.openSessionMiddleware.bind(this), SessionController.sync.bind(this))
     this.router.post('/session/:id/close', SessionController.openSessionMiddleware.bind(this), SessionController.close.bind(this))
 

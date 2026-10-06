@@ -1,9 +1,14 @@
 // Source-time seconds, half-open intervals. Chapters never imply skip permission.
 export class BoundaryPolicy {
-  constructor(manifest, assetRevision, duration) {
+  constructor(manifest, assetRevision, duration, allowCompletion = false) {
     this.segments = []
     this.handled = new Set()
+    this.visitedRanges = []
+    this.manualPoints = new Set()
     this.lastSkip = null
+    this.assetRevision = assetRevision
+    this.duration = duration
+    this.allowCompletion = allowCompletion
     this.revision = manifest?.manifestRevision
     if (!manifest || !Array.isArray(manifest.segments) || !Number.isFinite(manifest.duration) || !Number.isFinite(duration) || duration <= 0 || manifest.version !== 1 || manifest.enabled !== true || manifest.state !== 'ready' || manifest.assetRevision !== assetRevision || !assetRevision || Math.abs(manifest.duration - duration) > 0.05) return
     if (manifest.segments.some(s => !s || typeof s !== 'object')) return
@@ -18,8 +23,28 @@ export class BoundaryPolicy {
     this.duration = duration
   }
   manualSeek(time) {
+    if (Number.isFinite(time) && time >= 0 && time <= this.duration) this.manualPoints.add(time)
     // Session-long bypass: intentional revisits remain listenable even after pausing.
     for (const s of this.segments) if (s.start <= time && time < s.end) this.handled.add(s.id)
+    this.lastSkip = null
+  }
+  updated(manifest) {
+    const next = new BoundaryPolicy(manifest, this.assetRevision, this.duration, this.allowCompletion)
+    const visited = [...this.visitedRanges, ...this.segments.filter(s => this.handled.has(s.id))].sort((a,b) => a.start - b.start).reduce((ranges,s) => {
+      const last = ranges[ranges.length - 1]
+      if (last && s.start <= last.end) last.end = Math.max(last.end,s.end)
+      else ranges.push({start:s.start,end:s.end})
+      return ranges
+    },[])
+    next.visitedRanges = visited
+    next.manualPoints = new Set(this.manualPoints)
+    for (const s of next.segments) if (visited.some(v => s.start < v.end && v.start < s.end) || [...next.manualPoints].some(t => s.start <= t && t < s.end)) next.handled.add(s.id)
+    next.lastSkip = this.lastSkip
+    return next
+  }
+  failed(action) {
+    if (this.lastSkip !== action) return
+    action.ids.forEach(id => this.handled.delete(id))
     this.lastSkip = null
   }
   action(time, playing, blocked = false) {
@@ -29,10 +54,10 @@ export class BoundaryPolicy {
     let target = s.end
     const ids = [s.id]
     for (const next of this.segments) if (next.start === target && !this.handled.has(next.id)) { target = next.end; ids.push(next.id) }
-    if (target >= this.duration) return null
+    if (target >= this.duration && (!this.allowCompletion || s.kind !== 'outro')) return null
     // Commit before issuing async seek, so buffered/repeated callbacks cannot loop.
     ids.forEach(id => this.handled.add(id))
-    this.lastSkip = { from: time, target, ids, manifestRevision: this.revision }
+    this.lastSkip = { from: time, target, ids, manifestRevision: this.revision, complete: target === this.duration }
     return this.lastSkip
   }
   undo() {

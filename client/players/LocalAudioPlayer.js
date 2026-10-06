@@ -117,9 +117,11 @@ export default class LocalAudioPlayer extends EventEmitter {
     }
   }
   evtTimeupdate() {
+    this.refreshBoundaries()
     if (!this.player.seeking && !this.boundaryPending) {
       const action = this.boundaryPolicy?.action(this.getCurrentTime(), !this.player.paused, this.ctx.sleepTimerSet)
-      if (action && action.target < this.boundaryDuration) {
+      if (action?.complete) this.completeBoundary(action)
+      else if (action) {
         this.boundaryPending = action
         this.seek(action.target, true, true)
       }
@@ -137,10 +139,60 @@ export default class LocalAudioPlayer extends EventEmitter {
   }
 
   setBoundarySession(session) {
+    this.boundarySession = session
+    this.manifestRefreshAt = 0
     this.ctx.lastBoundarySkip = null
     this.boundaryPending = null
     this.boundaryDuration = session.duration
-    this.boundaryPolicy = new BoundaryPolicy(session.skipManifest, session.assetRevision, session.duration)
+    this.boundaryPolicy = new BoundaryPolicy(session.skipManifest, session.assetRevision, session.duration, true)
+    if (Number.isFinite(session.skipManualReplayTime)) this.boundaryPolicy.manualSeek(session.skipManualReplayTime)
+  }
+
+  async refreshBoundaries() {
+    const session = this.boundarySession
+    if (!session || this.manifestRefreshing || Date.now() < (this.manifestRefreshAt || 0)) return
+    this.manifestRefreshing = true; this.manifestRefreshAt = Date.now() + 30000
+    try {
+      const episode = session.episodeId ? `&episode=${session.episodeId}` : ''
+      const manifest = await this.ctx.$axios.$get(`/api/items/${session.libraryItemId}/boundaries?currentTime=${this.getCurrentTime()}${episode}`)
+      if (this.boundarySession?.id === session.id && !this.boundaryPending) this.boundaryPolicy = this.boundaryPolicy.updated(manifest)
+    } catch { /* Analysis never gates playback. */ }
+    finally { this.manifestRefreshing = false }
+  }
+
+  async completeBoundary(action) {
+    if (Date.now() < (this.terminalRetryAt || 0)) { this.boundaryPolicy.failed(action); return }
+    const source = this.boundarySession
+    this.boundaryPending = action; this.player.pause()
+    try {
+      await this.ctx.playerHandler.flushBoundaryProgress(action.from)
+      if (this.boundarySession?.id !== source.id || this.boundaryPending !== action) return
+      const result = await this.ctx.$axios.$post(`/api/session/${source.id}/boundary-complete`, {
+        assetRevision: source.assetRevision, manifestRevision: action.manifestRevision, from: action.from, segmentId: action.ids[0]
+      })
+      if (this.boundarySession?.id !== source.id || this.boundaryPending !== action) {
+        if (result.receipt) {
+          await this.ctx.$axios.$post(`/api/boundary-actions/${result.receipt.id}/undo`, {})
+          if (this.boundarySession?.id === source.id) await this.ctx.$axios.$post(`/api/session/${source.id}/sync`, {currentTime:this.getCurrentTime(),duration:source.duration,timeListened:0})
+        }
+        return
+      }
+      if (!result.receipt || result.receipt.undone) throw Error('Completion unavailable')
+      this.completedBoundary = { source, action, receipt: result.receipt }
+      this.boundaryPending = null; this.ctx.lastBoundarySkip = action
+      if (result.next) {
+        const handler = this.ctx.playerHandler
+        handler.lastSyncTime = 0; handler.listeningTimeSinceSync = 0
+        handler.episodeId = result.next.episodeId; handler.startTimeOverride = undefined; handler.playWhenReady = true
+        await handler.prepare()
+        this.ctx.lastBoundarySkip = action
+      }
+    } catch {
+      if (this.boundarySession?.id === source.id && this.boundaryPending === action) {
+        this.boundaryPending = null; this.boundaryPolicy.failed(action)
+        this.terminalRetryAt = Date.now() + 30000; this.player.play()
+      }
+    }
   }
 
   set(libraryItem, tracks, isHlsTranscode, startTime, playWhenReady = false) {
@@ -293,7 +345,23 @@ export default class LocalAudioPlayer extends EventEmitter {
     this.player.playbackRate = playbackRate
   }
 
-  undoBoundary() {
+  async undoBoundary() {
+    if (this.boundaryPolicy?.lastSkip?.complete === false) {
+      const time = this.boundaryPolicy.undo()
+      this.seek(time, !this.player.paused); return true
+    }
+    if (this.completedBoundary) {
+      const { source, action, receipt } = this.completedBoundary
+      try {
+        await this.ctx.$axios.$post(`/api/boundary-actions/${receipt.id}/undo`, {})
+        const handler = this.ctx.playerHandler
+        handler.episodeId = source.episodeId; handler.startTimeOverride = action.from; handler.playWhenReady = false
+        await handler.prepare()
+        this.boundaryPolicy?.manualSeek(action.from)
+        this.completedBoundary = null; this.ctx.lastBoundarySkip = null
+        return true
+      } catch { return false }
+    }
     const time = this.boundaryPolicy?.undo()
     if (time == null) return false
     this.seek(time, !this.player.paused)
@@ -301,6 +369,9 @@ export default class LocalAudioPlayer extends EventEmitter {
   }
 
   seek(time, playWhenReady, automatic = false) {
+    if (!automatic && this.completedBoundary?.source.id === this.boundarySession?.id && this.boundaryPolicy?.lastSkip?.complete) {
+      return this.undoBoundary().then(success => { if (success) this.seek(time,playWhenReady) })
+    }
     if (!automatic) { this.boundaryPending = null; this.boundaryPolicy?.manualSeek(time); this.ctx.lastBoundarySkip = null }
     if (!this.player) return
 

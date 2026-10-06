@@ -189,6 +189,8 @@ class MediaProgress extends Model {
    */
   async applyProgressUpdate(progressPayload) {
     if (!this.extraData) this.extraData = {}
+    const boundaryReplay = progressPayload.boundaryManualReplay === true
+    delete progressPayload.boundaryManualReplay
     if (progressPayload.isFinished !== undefined) {
       if (progressPayload.isFinished && !this.isFinished) {
         this.finishedAt = progressPayload.finishedAt || Date.now()
@@ -201,7 +203,7 @@ class MediaProgress extends Model {
         this.currentTime = 0
         this.changed('extraData', true)
         delete progressPayload.finishedAt
-        delete progressPayload.currentTime
+        if (!boundaryReplay) delete progressPayload.currentTime
       }
     } else if (!isNaN(progressPayload.progress) && progressPayload.progress !== this.progress) {
       // Old model stored progress on object
@@ -222,7 +224,8 @@ class MediaProgress extends Model {
     //   - If markAsFinishedPercentComplete is provided, use that otherwise use markAsFinishedTimeRemaining (default 10 seconds)
     let shouldMarkAsFinished = false
     if (this.duration) {
-      if (!isNullOrNaN(progressPayload.markAsFinishedPercentComplete) && progressPayload.markAsFinishedPercentComplete > 0) {
+      if (boundaryReplay) shouldMarkAsFinished = this.currentTime >= this.duration
+      else if (!isNullOrNaN(progressPayload.markAsFinishedPercentComplete) && progressPayload.markAsFinishedPercentComplete > 0) {
         const markAsFinishedPercentComplete = Number(progressPayload.markAsFinishedPercentComplete) / 100
         shouldMarkAsFinished = markAsFinishedPercentComplete < this.progress
         if (shouldMarkAsFinished) {

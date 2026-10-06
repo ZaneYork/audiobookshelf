@@ -705,6 +705,8 @@ class User extends Model {
     return this.mediaProgresses.find((mp) => mp.mediaItemId === mediaItemId)
   }
 
+  static invalidateCache(userId) { userCache.delete(userId) }
+
   /**
    * Get old media progress
    * TODO: Update to new model
