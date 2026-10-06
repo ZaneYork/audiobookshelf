@@ -1,5 +1,6 @@
 import Hls from 'hls.js'
 import EventEmitter from 'events'
+import { BoundaryPolicy } from './BoundaryPolicy'
 
 export default class LocalAudioPlayer extends EventEmitter {
   constructor(ctx) {
@@ -45,6 +46,14 @@ export default class LocalAudioPlayer extends EventEmitter {
     this.player.addEventListener('error', this.evtError.bind(this))
     this.player.addEventListener('loadedmetadata', this.evtLoadedMetadata.bind(this))
     this.player.addEventListener('timeupdate', this.evtTimeupdate.bind(this))
+    this.player.addEventListener('seeked', () => {
+      const action = this.boundaryPending
+      if (action && Math.abs(this.getCurrentTime() - action.target) <= 1) {
+        this.boundaryPending = null
+        this.ctx.lastBoundarySkip = action
+        this.ctx.playerHandler.sendProgressSync(this.getCurrentTime())
+      }
+    })
 
     var mimeTypes = [
       'audio/flac',
@@ -108,6 +117,13 @@ export default class LocalAudioPlayer extends EventEmitter {
     }
   }
   evtTimeupdate() {
+    if (!this.player.seeking && !this.boundaryPending) {
+      const action = this.boundaryPolicy?.action(this.getCurrentTime(), !this.player.paused, this.ctx.sleepTimerSet)
+      if (action && action.target < this.boundaryDuration) {
+        this.boundaryPending = action
+        this.seek(action.target, true, true)
+      }
+    }
     if (this.player.paused) {
       this.emit('timeupdate', this.getCurrentTime())
     }
@@ -118,6 +134,13 @@ export default class LocalAudioPlayer extends EventEmitter {
     if (this.player) {
       this.player.remove()
     }
+  }
+
+  setBoundarySession(session) {
+    this.ctx.lastBoundarySkip = null
+    this.boundaryPending = null
+    this.boundaryDuration = session.duration
+    this.boundaryPolicy = new BoundaryPolicy(session.skipManifest, session.assetRevision, session.duration)
   }
 
   set(libraryItem, tracks, isHlsTranscode, startTime, playWhenReady = false) {
@@ -270,7 +293,15 @@ export default class LocalAudioPlayer extends EventEmitter {
     this.player.playbackRate = playbackRate
   }
 
-  seek(time, playWhenReady) {
+  undoBoundary() {
+    const time = this.boundaryPolicy?.undo()
+    if (time == null) return false
+    this.seek(time, !this.player.paused)
+    return true
+  }
+
+  seek(time, playWhenReady, automatic = false) {
+    if (!automatic) { this.boundaryPending = null; this.boundaryPolicy?.manualSeek(time); this.ctx.lastBoundarySkip = null }
     if (!this.player) return
 
     this.playWhenReady = playWhenReady

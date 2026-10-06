@@ -561,6 +561,7 @@ class Server {
    */
   async stop() {
     Logger.info('=== Stopping Server ===')
+    require('./boundaries/BoundaryManager').closeBoundaryManager()
     Watcher.close()
     Logger.info('[Server] Watcher Closed')
     await SocketAuthority.close()

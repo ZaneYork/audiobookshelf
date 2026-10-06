@@ -39,6 +39,8 @@ class PlaybackSession {
     this.lastSave = 0
     this.audioTracks = []
     this.stream = null
+    this.assetRevision = null
+    this.skipManifest = null
     // Used for share sessions
     this.shareSessionId = null
     this.mediaItemShareId = null
@@ -109,6 +111,8 @@ class PlaybackSession {
       currentTime: this.currentTime,
       startedAt: this.startedAt,
       updatedAt: this.updatedAt,
+      assetRevision: this.assetRevision,
+      skipManifest: this.skipManifest,
       audioTracks: this.audioTracks.map((at) => at.toJSON?.() || { ...at }),
       libraryItem: libraryItem?.toOldJSONExpanded() || null,
       coverAspectRatio: this.coverAspectRatio !== null ? this.coverAspectRatio : undefined // Used for share sessions

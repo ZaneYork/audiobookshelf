@@ -231,6 +231,7 @@ export default class PlayerHandler {
       this.isHlsTranscode = false
     }
 
+    this.player.setBoundarySession?.(session)
     this.player.set(this.libraryItem, audioTracks, this.isHlsTranscode, this.startTime, this.playWhenReady)
 
     // browser media session api

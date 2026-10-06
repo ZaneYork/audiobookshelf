@@ -356,6 +356,12 @@ class PlaybackSessionManager {
       })
     }
     newPlaybackSession.audioTracks = audioTracks
+    // Cache lookup/enqueue only; decoding never runs in the playback request.
+    try {
+      const boundaries = await require('../boundaries/BoundaryManager').getBoundaryManager().get(libraryItem, episodeId, 0, userStartTime)
+      newPlaybackSession.assetRevision = boundaries.assetRevision
+      newPlaybackSession.skipManifest = boundaries
+    } catch { /* A missing/corrupt boundary cache never blocks playback. */ }
 
     this.sessions.push(newPlaybackSession)
     SocketAuthority.adminEmitter('user_stream_update', user.toJSONForPublic(this.sessions))
