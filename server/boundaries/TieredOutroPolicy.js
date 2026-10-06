@@ -1,5 +1,5 @@
 const { simplify, textSimilarity } = require('./TextNormalization')
-const VERSION = 'tiered-outro-v6'
+const VERSION = 'tiered-outro-v7'
 // Ending cues are meta narration. Repeated story lines/music/model agreement
 // alone never authorize a cut. Match aligned speech units, not display text.
 const CLOSING = /本(?:集|章|回)(?:的)?(?:播讲|播放|朗读|讲述)?(?:到此结束|到此|已经结束|结束|完毕|完)|本次播讲(?:到此)?结束|(?:为您)?(?:播讲|朗读)(?:到此)?(?:结束|完毕)|感谢(?:您|大家|各位)?(?:的)?收听|谢谢(?:您|大家)?(?:的)?收听|下(?:集|期|章)再见|下回再见|thankyouforlistening/gu

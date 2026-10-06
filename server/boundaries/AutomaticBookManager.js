@@ -43,7 +43,7 @@ class AutomaticBookManager {
       patterns: (record?.patterns || []).map(({ features, ...pattern }) => pattern),
       transcripts: record?.transcripts || [],
       textPatterns: record?.textPatterns || [],
-      semanticUnits: (record?.semantics || []).map(({ unitId, ok, reason, retryable }) => ({ unitId, ok, reason, retryable: !!retryable })),
+      semanticUnits: (record?.semantics || []).map(({ unitId, kind, ok, reason, retryable }) => ({ unitId, kind:kind||'outro', ok, reason, retryable: !!retryable })),
       budgets: { defaultEdgeSeconds: 60, maximumEdgeSeconds: 180, maximumUnitUniqueSeconds: 360, maximumRepresentatives: 5, bookAsrUniqueLimit: 1200, bookAsrWorkLimit: 1800, asrUniqueSeconds: budget.asrUniqueSeconds || 0, asrWorkSeconds: budget.asrWorkSeconds || 0 },
       adviceAvailable: typeof this.options.advice === 'function',
       note: 'Uncertain results continue normal playback; corrections are optional.'
@@ -104,7 +104,7 @@ class AutomaticBookManager {
     const review = await this.manager.read(this.manager.key(item.id, episodeId))
     const rejected = review?.origin === 'manual' && review.assetRevision === source.assetRevision ? (review.segments || []).filter(segment => segment.reviewStatus === 'rejected').sort((a,b) => a.start - b.start) : []
     let rejectCursor = 0
-    const segments = (record.segments || []).filter((segment) => patternIds.has(segment.evidence.patternId) || segment.evidence.route === 'semantic-overlap-v1' && semanticIds.has(segment.evidence.semanticEvidenceId)).sort((a,b) => a.start - b.start).filter(segment => {
+    const segments = (record.segments || []).filter((segment) => patternIds.has(segment.evidence.patternId) || ['semantic-overlap-v1','semantic-template-v1','scoped-semantic-overlap-v1'].includes(segment.evidence.route) && semanticIds.has(segment.evidence.semanticEvidenceId)).sort((a,b) => a.start - b.start).filter(segment => {
       while (rejectCursor < rejected.length && rejected[rejectCursor].end <= segment.start) rejectCursor++
       return rejectCursor >= rejected.length || rejected[rejectCursor].start >= segment.end
     }).map((segment) => ({ ...segment, reviewStatus: 'approved', evidence: { ...segment.evidence, approval: 'automatic-book-policy', personalCorrection: !!preference[segment.kind + 'Text'] } }))
@@ -218,6 +218,9 @@ class AutomaticBookManager {
           for (const unit of reps) opposites.push(await this.window(item, unit, kind === 'intro' ? 'outro' : 'intro', assetRevision))
           const { pattern, negative } = await this.manager.compute('automatic-discover', { windows: windows.map(acousticWindow), opposites: opposites.map(acousticWindow), kind })
           if (kind === 'outro' && this.tiered?.configured) {
+            // Scoped recognition learns from completed same-album labels below.
+            // Do not also spend on the legacy representative LLM contract.
+            if(this.tiered.scopedEdges)continue
             const safePattern = pattern && !negative && !reps.some((unit) => pattern.supportUnitIds.includes(unit.id) && pattern.length > Math.min(30, (unit.end - unit.start) / 4)) ? pattern : null
             if (safePattern) { safePattern.acousticVerified = true; safePattern.negative = false }
             const support = safePattern ? reps.filter((unit) => safePattern.supportUnitIds.includes(unit.id)).slice(0, 3) : reps.slice(0, 3)
@@ -310,26 +313,31 @@ class AutomaticBookManager {
         if (!segments.some((segment) => segment.id === id) && segments.length < 10000)
           segments.push({ id, start, end, kind: pattern.kind, reviewStatus: 'pending', unitId: unit.id, unitVersion: unit.version, evidence: { patternId: pattern.id, detectorVersion: Robust.VERSION, support: pattern.supportUnitIds.length, holdouts: pattern.holdoutUnitIds.length, anchored: true, bodyWindowNegative: true } })
       }
-    if (this.tiered?.configured) for (const unit of selected) {
-      if (segments.some(segment => segment.unitId === unit.id && segment.kind === 'outro' && patterns.some(pattern => pattern.id === segment.evidence.patternId && pattern.semanticVerified && !pattern.contextVeto))) continue
-      if (!learningNeeded && semantics.some(value => value.unitId === unit.id && value.retryable && value.retryAt > Date.now())) continue
-      const result = await this.tiered.semantic(item, unit, assetRevision)
+    if (this.tiered?.configured) for (const unit of selected) for(const kind of this.tiered.scopedEdges?['intro','outro']:['outro']) {
+      if (segments.some(segment => segment.unitId === unit.id && segment.kind === kind && patterns.some(pattern => pattern.id === segment.evidence.patternId && pattern.semanticVerified && !pattern.contextVeto))) continue
+      if (!learningNeeded && semantics.some(value => value.unitId === unit.id && (value.kind||'outro')===kind && value.retryable && value.retryAt > Date.now())) continue
+      const result = this.tiered.scopedEdges?await this.tiered.semanticEdge(item,unit,assetRevision,kind):await this.tiered.semantic(item, unit, assetRevision)
       for (const stage of result.stages || []) {
         const t = stage.transcript
         // Cached upgraded inputs may explicitly skip the small-model stage.
         if (!t) continue
-        if (!transcripts.some(value => value.id === t.id)) transcripts.push({ id: t.id, unitId: t.unitId, kind: t.kind, start: t.start, end: t.end, provider: t.provider, modelId: t.modelId, realInference: t.realInference, text: t.text, sentences: [], alignmentValid: t.alignmentValid, alignmentReason: t.alignmentReason, annotation: t.semanticAnnotation || null, candidateInterval: require('./LlmOutroAnnotation').candidateInterval(t) })
+        const annotation=t.edgeAnnotation||t.semanticAnnotation||null
+        const summary={ id: t.id, unitId: t.unitId, kind, start: t.start, end: t.end, provider: t.provider, modelId: t.modelId, realInference: t.realInference, text: t.text, sentences: [], alignmentValid: t.alignmentValid, alignmentReason: t.alignmentReason, annotation, supportingTranscriptId:t.supportingTranscript?.id,candidateInterval:t.edgeAnnotation?require('./SemanticEdgeAnnotation').candidate(t,t.edgeAnnotation,kind):require('./LlmOutroAnnotation').candidateInterval(t) }
+        const prior=transcripts.findIndex(value=>value.id===t.id)
+        if(prior<0)transcripts.push(summary)
+        else if(summary.candidateInterval||!transcripts[prior].candidateInterval)transcripts[prior]=summary
       }
       const { stages, ...evidence } = result
       evidence.unitId = unit.id
+      evidence.kind = kind
       evidence.retryAt = evidence.retryable ? Date.now() + 30 * 60 * 1000 : null
-      semantics = semantics.filter(value => value.unitId !== unit.id)
-      segments = segments.filter(segment => segment.unitId !== unit.id || segment.evidence.route !== 'semantic-overlap-v1')
+      semantics = semantics.filter(value => value.unitId !== unit.id || (value.kind||'outro')!==kind)
+      segments = segments.filter(segment => segment.unitId !== unit.id || segment.kind!==kind || !['semantic-overlap-v1','semantic-template-v1','scoped-semantic-overlap-v1'].includes(segment.evidence.route))
       if (result.ok) {
         const start = result.windowStart + result.start, end = result.windowStart + result.end
-        if (start >= unit.start && end <= unit.end && start - unit.start >= 10 && end > start) {
-          evidence.id = hash([assetRevision, unit.id, result.policy, result.fullTranscriptId, result.confirmationTranscriptId, start, end])
-          segments.push({ id: evidence.id, start, end, kind: 'outro', reviewStatus: 'pending', unitId: unit.id, unitVersion: unit.version, evidence: { route: result.route, semanticEvidenceId: evidence.id, evidencePolicy: result.policy, fullTranscriptId: result.fullTranscriptId, confirmationTranscriptId: result.confirmationTranscriptId, alignedIntersection: true, preservedUntranscribedTailSeconds: result.preservedUntranscribedTailSeconds } })
+        if (start >= unit.start && end <= unit.end && (kind==='intro'?unit.end-end>=10:start-unit.start>=10) && end > start) {
+          evidence.id = hash([assetRevision, unit.id, result.policy, result.fullTranscriptId, result.confirmationTranscriptId || result.referenceTranscriptId, start, end])
+          segments.push({ id: evidence.id, start, end, kind, reviewStatus: 'pending', unitId: unit.id, unitVersion: unit.version, evidence: { route: result.route, semanticEvidenceId: evidence.id, evidencePolicy: result.policy, fullTranscriptId: result.fullTranscriptId, confirmationTranscriptId: result.confirmationTranscriptId, referenceTranscriptId: result.referenceTranscriptId, templateId: result.templateId, alignedIntersection:['semantic-overlap-v1','scoped-semantic-overlap-v1'].includes(result.route), preservedUntranscribedTailSeconds: result.preservedUntranscribedTailSeconds } })
         } else { evidence.ok = false; evidence.reason = 'semantic-range-outside-unit-or-body-context' }
       }
       semantics.push(evidence)

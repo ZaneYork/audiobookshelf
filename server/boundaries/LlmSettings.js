@@ -55,7 +55,8 @@ class LlmSettings {
       return { attempts }
     })
     const Review = require('./SemanticBoundaryReview')
-    const fields = input.schema === Review.VERSION ? Review.REQUIRED_FIELDS : 'version=1, inputId, classification, transcriptionQuality, firstWord, lastWord, reason'
+    const Edge = require('./SemanticEdgeAnnotation')
+    const fields = input.schema === Review.VERSION ? Review.REQUIRED_FIELDS : input.schema === Edge.VERSION ? Edge.REQUIRED_FIELDS : 'version=1, inputId, classification, transcriptionQuality, firstWord, lastWord, reason'
     return this.request(config, { model: config.model, temperature: 0, max_tokens: config.maxOutputTokens || DEFAULT_OUTPUT_TOKENS, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: input.instruction + ' Answer as JSON. Required fields: ' + fields + '.' }, { role: 'user', content: JSON.stringify({ ...input, instruction: undefined }) }] })
   }
   async testConnection(input) {

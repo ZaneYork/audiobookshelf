@@ -83,9 +83,20 @@ function canUse(pattern, preference) {
   return pattern.semanticVerified === true
 }
 function canUseSemantic(value, preference) {
-  if (!value.ok || !value.id || value.route !== 'semantic-overlap-v1' || value.policy !== require('./TieredOutroPolicy').VERSION || !value.fullTranscriptId || !value.confirmationTranscriptId || value.fullTranscriptId === value.confirmationTranscriptId) return false
-  const correction = preference.outroText
+  if (!value.ok || !value.id || !value.fullTranscriptId) return false
+  if(value.route==='scoped-semantic-overlap-v1') {
+    if(value.policy!==require('./SemanticEdgeDecision').VERSION||!['intro','outro'].includes(value.kind)||!value.confirmationTranscriptId||value.fullTranscriptId===value.confirmationTranscriptId)return false
+  } else if(value.policy!==require('./TieredOutroPolicy').VERSION)return false
+  if(value.route==='semantic-template-v1') {
+    if(!value.referenceTranscriptId||value.referenceTranscriptId===value.fullTranscriptId||!value.referenceUnitId||!value.templateId||!value.fullBlockPreserved||!value.bodyNegative||!value.oppositeEdgeNegative||!value.acousticVerified)return false
+  } else if(!['semantic-overlap-v1','scoped-semantic-overlap-v1'].includes(value.route)||!value.confirmationTranscriptId||value.fullTranscriptId===value.confirmationTranscriptId)return false
+  const correction = preference[(value.kind||'outro')+'Text']
   return !correction || !disallowed(correction) && require('./TextNormalization').approximateContains(value.text, correction)
+}
+function canUseTemplateReference(value) {
+  // v6 overlap evidence used the same complete-span/quality/source guards.
+  // It may seed the new template route, but is not re-admitted as a v7 manifest.
+  return canUseSemantic(value,{}) || !!(value.ok&&value.id&&value.policy==='tiered-outro-v6'&&value.route==='semantic-overlap-v1'&&value.fullTranscriptId&&value.confirmationTranscriptId&&value.fullTranscriptId!==value.confirmationTranscriptId)
 }
 // Suggestions are data. A mock/LLM response cannot create executable segments.
 function validateAdvice(value, units, windows, evidenceIds) {
@@ -116,4 +127,4 @@ function validateAdvice(value, units, windows, evidenceIds) {
   }
   return { ...value, executable: false }
 }
-module.exports = { commonPattern, aligned, bodySafe, transcriptSupport, transcriptDecision, semantic, disallowed, normalize, canUse, canUseSemantic, validateAdvice, STEP, THRESHOLD }
+module.exports = { commonPattern, aligned, bodySafe, transcriptSupport, transcriptDecision, semantic, disallowed, normalize, canUse, canUseSemantic, canUseTemplateReference, validateAdvice, STEP, THRESHOLD }

@@ -12,8 +12,9 @@ class TieredOutro {
     this.aligner = new CtcAlignment(automatic, options)
   }
   get configured() { return this.provider.configured }
+  get scopedEdges() { return !this.options.semanticJudge || this.options.semanticContract === require('./SemanticEdgeAnnotation').VERSION }
   close() { this.provider.close(); this.aligner.close() }
-  async identity() { const ids = []; for (const stage of STAGES) ids.push(await this.provider.identity(stage)); return hash([Policy.VERSION, require('./LlmOutroAnnotation').VERSION, this.options.semanticJudgeIdentity || (await this.automatic.manager.llm?.context())?.identity || null, ...ids, this.aligner.configured ? await this.aligner.identity() : null]) }
+  async identity() { const ids = []; for (const stage of STAGES) ids.push(await this.provider.identity(stage)); return hash([Policy.VERSION, require('./LlmOutroAnnotation').VERSION, this.scopedEdges ? require('./SemanticEdgeAnnotation').VERSION : null, this.scopedEdges ? require('./SemanticEdgeDecision').VERSION : null, require('./KnownEdgeTemplate').VERSION, this.options.semanticJudgeIdentity || (await this.automatic.manager.llm?.context())?.identity || null, ...ids, this.aligner.configured ? await this.aligner.identity() : null]) }
   async annotate(transcript, context) {
     try { return await require('./LlmOutroAnnotation').annotate(this.automatic.manager, transcript, context?.judge, context?.identity) }
     catch { return { ...transcript, semanticAnnotation: { classification: 'uncertain', executable: false, reason: 'Configured semantic annotator unavailable or result invalid' } } }
@@ -42,18 +43,18 @@ class TieredOutro {
     }
     return null
   }
-  async transcript(item, unit, range, assetRevision, stage, purpose = 'terminal-default-window') {
+  async transcript(item, unit, range, assetRevision, stage, purpose = 'terminal-default-window', kind = 'outro') {
     const manager = this.automatic.manager, info = await this.cacheIdentity(unit, assetRevision, stage), { proofs, modelId } = info
     // An overlapping confirmation is a new model input and consumes work.
     // Unique source seconds still deduplicate in the original book ledger.
     const key = 'tiered-asr-' + hash([assetRevision, proofs, unit.id, range, modelId])
     const cached = await manager.read(key)
     if (cached) { await this.rememberWindow(info, key, range, cached); return cached }
-    await this.automatic.charge(item, unit, 'outro', range, true)
+    await this.automatic.charge(item, unit, kind, range, true)
     const pcm = await this.automatic.pcm(unit, range)
     const result = await this.provider.transcribe(stage, pcm, range[1] - range[0], manager.directory)
     if (result.modelId !== modelId) throw Error('Local ASR identity changed')
-    const value = { ...result, id: key, unitId: unit.id, kind: 'outro', start: range[0], end: range[1], purpose }
+    const value = { ...result, id: key, unitId: unit.id, kind, start: range[0], end: range[1], purpose }
     await manager.write(key, value)
     await this.rememberWindow(info, key, range, value)
     return value
@@ -102,7 +103,6 @@ class TieredOutro {
   }
   async semantic(item, unit, assetRevision) {
     const context = this.options.semanticJudge ? { judge: this.options.semanticJudge, identity: this.options.semanticJudgeIdentity } : await this.automatic.manager.llm?.context(), stages = []
-    if (!context?.judge) return { ok: false, reason: 'semantic-annotator-unconfigured', stages }
     let prepared = null
     try {
       for (const stage of STAGES) {
@@ -112,6 +112,11 @@ class TieredOutro {
         if (!cached && !prepared && next && await this.cachedWindow(unit, assetRevision, next, range)) { stages.push({ stage, skipped: 'reuse-cached-upgraded-transcript' }); continue }
         if (cached) range = cached.range
         const raw = prepared?.stage === stage ? prepared.full : cached?.transcript || await this.transcript(item, unit, range, assetRevision, stage)
+        // A stale/unavailable template is not a failure of fresh recognition.
+        let known=null
+        if(!prepared)try{known=await this.knownTemplate(item,unit,assetRevision,raw)}catch{}
+        if (known) return { ...known, stages }
+        if (!context?.judge) return { ok: false, reason: 'semantic-annotator-unconfigured', stages }
         const transcript = await this.annotate({ ...await this.align(item, unit, raw, assetRevision, stage), bookId: item.id }, context)
         const row = { unit, range, transcript, transcriptionStage: stage }; stages.push({ stage, range, transcript, preparedRecovery: prepared?.stage === stage ? prepared : null })
         if (!transcript.alignmentValid || ['low', 'uncertain'].includes(transcript.semanticAnnotation?.transcriptionQuality)) continue
@@ -134,6 +139,81 @@ class TieredOutro {
       const proposalComparison = last && Policy.semanticDecision(last.transcript,last.confirmation,last.confirmationWindow.offset).proposalComparison
       return { ok: false, reason: 'semantic-evidence-not-confirmed', ...(proposalComparison ? { proposalComparison } : {}), stages }
     } catch (error) { const budgetBlocked = /budget|limit/i.test(error.message || ''); return { ok: false, reason: budgetBlocked ? 'semantic-analysis-budget-exhausted' : 'semantic-analysis-unavailable', retryable: !budgetBlocked, stages } }
+  }
+  async knownTemplate(item,unit,assetRevision,raw,kind='outro') {
+    if(typeof item.getTrackList!=='function'||!raw.alignmentValid)return null
+    const manager=this.automatic.manager,record=await manager.read(this.automatic.key(item))
+    const model=require('./LogicalUnits').logicalUnits(item),sameRecord=record?.assetRevision===assetRevision&&record.geometryRevision===model.geometryRevision
+    const usableIds=new Set((sameRecord?record.semantics||[]:[]).filter(value=>require('./AutomaticPolicy').canUseTemplateReference(value)).map(value=>value.id))
+    const referenceIds=new Set((sameRecord?record.segments||[]:[]).filter(segment=>segment.kind===kind&&segment.unitId!==unit.id&&usableIds.has(segment.evidence?.semanticEvidenceId)).map(segment=>segment.unitId))
+    const refs=(sameRecord?record.transcripts||[]:[]).filter(t=>referenceIds.has(t.unitId)&&t.annotation?.classification===kind&&(t.annotation.transcriptionQuality==='adequate'||t.annotation.quality?.transition==='adequate'&&t.annotation.quality?.segment==='adequate'))
+    const manual=manager.key&&await manager.read(manager.key(item.id,null))
+    if(manual?.origin==='manual'&&manual.assetRevision===assetRevision)for(const segment of manual.segments||[]){
+      if(segment.kind!==kind||segment.reviewStatus!=='approved')continue
+      const sourceUnit=model.units.find(u=>u.id!==unit.id&&segment.start>=u.start&&segment.end<=u.end)
+      if(!sourceUnit)continue
+      for(const stage of STAGES){
+        const range=Budget.plan(sourceUnit,kind),info=await this.cacheIdentity(sourceUnit,assetRevision,stage),id='tiered-asr-'+hash([assetRevision,info.proofs,sourceUnit.id,range,info.modelId]),t=await manager.read(id)
+        if(!t?.realInference||!t.alignmentValid||!t.words?.length)continue
+        const first=t.words.findIndex(w=>Math.abs(t.start+w.start-segment.start)<=.18),last=t.words.findIndex(w=>Math.abs(t.start+w.end-segment.end)<=.18)
+        if(first<0||last<first)continue
+        const Edge=require('./SemanticEdgeAnnotation'),annotation={version:1,schema:Edge.VERSION,inputId:Edge.buildInput(t,kind).inputId,classification:kind,firstWord:first,lastWord:last,quality:{context:'adequate',transition:'adequate',segment:'adequate'},issues:[],reason:'Previously approved human label, bounded to unchanged aligned source words.',semanticOnly:true,executable:false}
+        if(Edge.candidate(t,annotation,kind))refs.push({id:t.id,unitId:sourceUnit.id,annotation,referenceReviewRevision:manual.manifestRevision,referenceMethod:'human-approved'})
+        break
+      }
+    }
+    if(!refs.length)return null
+    const window=await this.automatic.window(item,unit,kind,assetRevision),opposite=await this.automatic.window(item,unit,kind==='intro'?'outro':'intro',assetRevision),Known=require('./KnownEdgeTemplate')
+    for(const summary of refs.slice(-16)){
+      const sourceUnit=model.units.find(u=>u.id===summary.unitId),t=await manager.read(summary.id)
+      if(!sourceUnit||!t?.realInference||!t.alignmentValid)continue
+      const proofs=[];for(const part of sourceUnit.parts)proofs.push([part.fileId,(await manager.sourceIdentity.inspect(part.track)).signature])
+      if(t.id!=='tiered-asr-'+hash([assetRevision,proofs,sourceUnit.id,[t.start,t.end],t.modelId]))continue
+      const referenceRaw=summary.supportingTranscriptId?{...t,supportingTranscript:await manager.read(summary.supportingTranscriptId)}:t
+      const reference={albumId:item.id,assetRevision,unitId:sourceUnit.id,kind,transcript:referenceRaw,annotation:summary.annotation,window:await this.automatic.window(item,sourceUnit,kind,assetRevision)},target={albumId:item.id,assetRevision,unitId:unit.id,kind,transcript:raw,window}
+      const label=Known.match(reference,target,{unitId:unit.id,kind:kind==='intro'?'outro':'intro',window:opposite})
+      if(label)return {ok:true,reason:'previously-verified-same-album-complete-template',policy:Policy.VERSION,route:'semantic-template-v1',kind,windowStart:raw.start,start:label.start-raw.start,end:label.end-raw.start,text:raw.words.slice(label.firstWord,label.lastWord+1).map(w=>w.text).join(''),fullTranscriptId:raw.id,referenceTranscriptId:t.id,referenceUnitId:sourceUnit.id,referenceMethod:summary.referenceMethod||'independent-confirmation',referenceReviewRevision:summary.referenceReviewRevision,templateId:label.templateId,fullBlockPreserved:true,bodyNegative:true,oppositeEdgeNegative:true,acousticVerified:true,preservedUntranscribedTailSeconds:raw.end-label.end}
+    }
+    return null
+  }
+  async semanticEdge(item,unit,assetRevision,kind) {
+    const Edge=require('./SemanticEdgeAnnotation'),Decision=require('./SemanticEdgeDecision'),context=this.options.semanticJudge?{judge:this.options.semanticJudge,identity:this.options.semanticJudgeIdentity}:await this.automatic.manager.llm?.context(),stages=[]
+    const evaluate=async(raw,stage,mode='default')=>{
+      let annotation=await Edge.annotate(this.automatic.manager,raw,kind,context.judge,context.identity,mode)
+      if(kind==='intro'&&mode==='default'&&annotation.quality.transition==='adequate'&&annotation.quality.segment==='adequate'&&Edge.preservationIssue(raw,annotation,kind)){
+        mode='preserve-chapter-review-v1'
+        annotation=await Edge.annotate(this.automatic.manager,raw,kind,context.judge,context.identity,mode)
+      }
+      const transcript={...raw,kind,edgeAnnotation:annotation},candidate=Edge.candidate(raw,annotation,kind)
+      const row={stage,range:[raw.start,raw.end],transcript};stages.push(row)
+      if(annotation.classification==='body'&&annotation.quality.transition==='adequate')return {ok:false,kind,reason:'coherent-body-no-edge',stages}
+      if(!candidate)return null
+      const range=kind==='intro'?[raw.start,raw.end-5]:[raw.start+5,raw.end],adjacent=kind==='intro'?candidate.adjacentBodyEnd:candidate.adjacentBodyStart
+      if(kind==='intro'?adjacent>range[1]:adjacent<range[0])return {ok:false,kind,reason:'distinct-window-would-truncate-adjacent-body',stages}
+      const confirmation=await this.transcript(item,unit,range,assetRevision,stage,'independent-'+kind+'-confirmation',kind),clip=mode==='cross-model-context-v1'?{...confirmation,supportingTranscript:raw.supportingTranscript}:confirmation
+      const confirmed=await Edge.annotate(this.automatic.manager,clip,kind,context.judge,context.identity,mode);row.confirmation={...clip,kind,edgeAnnotation:confirmed}
+      const decision=Decision.decide({transcript:raw,annotation,judgeIdentity:context.identity},{transcript:clip,annotation:confirmed,judgeIdentity:context.identity},kind)
+      return {...decision,windowStart:0,stages}
+    }
+    let small=null,large=null
+    try {
+      for(const stage of STAGES){let range=Budget.plan(unit,kind)
+        // Keep the full default context. A cached shortened confirmation must
+        // not silently replace the primary input and hide an earlier sign-off.
+        const info=await this.cacheIdentity(unit,assetRevision,stage),exact=await this.automatic.manager.read('tiered-asr-'+hash([assetRevision,info.proofs,unit.id,range,info.modelId]))
+        if(!exact){const cached=await this.cachedWindow(unit,assetRevision,stage,range);if(cached)range=cached.range}
+        const raw=await this.transcript(item,unit,range,assetRevision,stage,kind+'-default-window',kind)
+        if(stage===STAGES[0])small=raw;else large=raw
+        let known=null;try{known=await this.knownTemplate(item,unit,assetRevision,raw,kind)}catch{}
+        if(known)return {...known,stages}
+        if(!context?.judge)return {ok:false,kind,reason:'semantic-annotator-unconfigured',stages}
+        if(!raw.words?.length)continue
+        const result=await evaluate(raw,stage)
+        if(result?.ok||result?.reason==='coherent-body-no-edge')return result
+      }
+      if(small?.alignmentValid&&small.words?.length&&large?.text){const result=await evaluate({...small,supportingTranscript:large},STAGES[0],'cross-model-context-v1');if(result)return result}
+      return {ok:false,kind,reason:'scoped-edge-evidence-not-confirmed',stages}
+    }catch(error){const budget=/budget|limit/i.test(error.message||'');return {ok:false,kind,reason:budget?'semantic-edge-budget-exhausted':'semantic-edge-unavailable',retryable:!budget,stages}}
   }
   async learn(item, support, windows, pattern, assetRevision) {
     const stages = []
