@@ -47,6 +47,12 @@ describe('Tiered local outro policy', () => {
     const p = pattern(); p.negative = true; assert.equal(Policy.decide(rows(), p).ok, false)
     const r = rows(); r[1].overlap.ok = false; assert.equal(Policy.decide(r, pattern()).reason, 'overlap-confirmation-required')
   })
+  it('rejects a shifted ending endpoint even when the first cue timestamp agrees', () => {
+    const full=transcript(),offset=39,overlap={...full,duration:18,words:full.words.map(w=>({...w,start:w.start-offset,end:w.end-offset}))}
+    const end=Policy.cue(full).sourceEnd
+    overlap.words=overlap.words.map(w=>w.end+offset>=end?{...w,start:w.start+.25,end:w.end+.25}:w)
+    const result=Policy.overlapStable(full,overlap,offset);assert.equal(result.delta,0);assert.equal(result.ok,false);assert.ok(result.endDelta>.18)
+  })
   it('keeps the shared book budget across both models and repeated windows', () => {
     const u = { id: 'a', start: 0, end: 60, eligible: true }
     let ledger = Budget.reserve({}, u, 'outro', [0, 60], true)

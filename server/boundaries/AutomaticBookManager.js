@@ -96,7 +96,7 @@ class AutomaticBookManager {
     const same = record?.assetRevision === source.assetRevision && record.geometryRevision === model.geometryRevision && record.episodeId === episodeId
     const valid = this.validated.get(key)?.revision === record?.patternRevision && this.validated.get(key)?.until > Date.now()
     if (same && (record.terminalFailure || record.retryAt > Date.now())) return empty
-    if (!same || !valid || selected.some((unit) => !record.processedIds?.includes(unit.id) || record.pendingSemanticIds?.includes(unit.id) && record.semanticRetryAt <= Date.now())) this.schedule(item, episodeId, currentTime, source)
+    if (!same || !valid || selected.some((unit) => !record.processedIds?.includes(unit.id) || record.semantics?.some(value => value.unitId === unit.id && value.retryable && value.retryAt <= Date.now()))) this.schedule(item, episodeId, currentTime, source)
     if (!same || !valid) return { ...empty, state: 'pending' }
     const usable = (record.patterns || []).filter((pattern) => Policy.canUse(pattern, preference))
     const patternIds = new Set(usable.map((pattern) => pattern.id))
@@ -312,7 +312,7 @@ class AutomaticBookManager {
       }
     if (this.tiered?.configured) for (const unit of selected) {
       if (segments.some(segment => segment.unitId === unit.id && segment.kind === 'outro' && patterns.some(pattern => pattern.id === segment.evidence.patternId && pattern.semanticVerified && !pattern.contextVeto))) continue
-      if (!learningNeeded && previous?.semanticRetryAt > Date.now() && semantics.some(value => value.unitId === unit.id && value.retryable)) continue
+      if (!learningNeeded && semantics.some(value => value.unitId === unit.id && value.retryable && value.retryAt > Date.now())) continue
       const result = await this.tiered.semantic(item, unit, assetRevision)
       for (const stage of result.stages || []) {
         const t = stage.transcript
@@ -320,6 +320,7 @@ class AutomaticBookManager {
       }
       const { stages, ...evidence } = result
       evidence.unitId = unit.id
+      evidence.retryAt = evidence.retryable ? Date.now() + 30 * 60 * 1000 : null
       semantics = semantics.filter(value => value.unitId !== unit.id)
       segments = segments.filter(segment => segment.unitId !== unit.id || segment.evidence.route !== 'semantic-overlap-v1')
       if (result.ok) {
@@ -363,7 +364,7 @@ class AutomaticBookManager {
       semantics,
       templateFailures,
       pendingSemanticIds: semantics.filter(value => value.retryable).map(value => value.unitId),
-      semanticRetryAt: Date.now() + 30 * 60 * 1000,
+      semanticRetryAt: semantics.some(value => value.retryable) ? Math.min(...semantics.filter(value => value.retryable).map(value => value.retryAt)) : null,
       processedIds: [...new Set([...(same && !learningNeeded ? previous.processedIds || [] : []), ...selected.map((unit) => unit.id)])]
     })
     const finalTranscripts = [...new Map(transcripts.filter(t => t.kind === 'outro').map(t => [t.unitId,t])).values()]

@@ -52,8 +52,9 @@ function overlapStable(full, overlap, offset, tolerance = 0.18) {
   const a = cue(full), b = cue(overlap)
   if (!a.ok || !b.ok) return { ok: false, reason: 'overlap-cue-not-confirmed', full: a.reason, overlap: b.reason }
   const delta = Math.abs(a.sourceStart - (offset + b.sourceStart))
-  const semanticsAgree = a.semanticJudge && a.semanticJudge === b.semanticJudge || textSimilarity(a.text, b.text) >= 0.8
-  return { ok: semanticsAgree && delta <= tolerance, reason: delta > tolerance ? 'overlap-timestamp-unstable' : !semanticsAgree ? 'overlap-text-disagrees' : 'overlap-alignment-agrees', delta, tolerance }
+  const endDelta = Math.abs(a.sourceEnd - (offset + b.sourceEnd)), bodyDelta = Math.abs(a.precedingBodyEnd - (offset + b.precedingBodyEnd))
+  const semanticsAgree = textSimilarity(a.text, b.text) >= 0.8, stable = Math.max(delta, endDelta, bodyDelta) <= tolerance
+  return { ok: semanticsAgree && stable, reason: !stable ? 'overlap-timestamp-unstable' : !semanticsAgree ? 'overlap-text-disagrees' : 'overlap-alignment-agrees', delta, endDelta, bodyDelta, tolerance, sourceStart: Math.max(a.sourceStart, offset + b.sourceStart), sourceEnd: Math.min(a.sourceEnd, offset + b.sourceEnd), precedingBodyEnd: Math.max(a.precedingBodyEnd, offset + b.precedingBodyEnd) }
 }
 // A confirmation retains real preceding words and the entire terminal window.
 // A fixed short clip can remove the only body context or truncate a long outro.
@@ -100,8 +101,8 @@ function decide(rows, pattern) {
     // that prefix and use only the witnessed acoustic/semantic intersection.
     // The two starts need not agree, and neither can extend the other's scope.
     if (!Number.isFinite(acousticStart) || acousticStart < 0 || acousticStart >= c.sourceEnd || acousticStart >= row.transcript.duration - .5) return { ok: false, reason: 'acoustic-cut-not-supported-by-ending-boundary', cues, policy: VERSION }
-    const start = Math.max(acousticStart, c.sourceStart, c.precedingBodyEnd + .1)
-    if (start >= c.sourceEnd || start >= row.transcript.duration - .5) return { ok: false, reason: 'no-acoustic-semantic-intersection', cues, policy: VERSION }
+    const start = Math.max(acousticStart, c.sourceStart, row.overlap.sourceStart ?? c.sourceStart, c.precedingBodyEnd + .1, (row.overlap.precedingBodyEnd ?? c.precedingBodyEnd) + .1), semanticEnd = Math.min(c.sourceEnd, row.overlap.sourceEnd ?? c.sourceEnd)
+    if (start >= semanticEnd || start >= row.transcript.duration - .5) return { ok: false, reason: 'no-acoustic-semantic-intersection', cues, policy: VERSION }
     boundaries.push({ unitId: row.unitId, sourceStart: start, end: row.transcript.duration, acousticStart, preservedAcousticPrefixSeconds: start - acousticStart, fullAnnouncementCandidate: c.candidateStart, preservedUnverifiedAnnouncementLead: Math.max(0, start - c.candidateStart) })
   }
   return { ok: true, reason: 'aligned-ending-repeated-acoustic-tail-and-overlap-proof', cues, boundaries, policy: VERSION, noUniversalTokenProbabilityClaim: true }
