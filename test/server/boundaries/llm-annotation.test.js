@@ -51,6 +51,16 @@ describe('LLM annotation/configuration, dummy credentials only',()=>{
   let saved=await manager.read(key);assert.deepEqual(saved.segments.map(s=>s.id),['human','next']);assert.equal(saved.segments[0].reviewStatus,'rejected');assert.equal(saved.segments[1].reviewStatus,'pending')
   manager.generations.set(key,1);await manager.commitDetector({key,generation:0,allowManualMerge:true},{assetRevision:'asset',segments:[{id:'stale',start:250,end:260,reviewStatus:'pending'}]});assert.equal((await manager.read(key)).segments.length,2)
  })
+
+ it('uses server FFMPEG_PATH for the tiered PCM conversion when no option overrides it',async()=>{
+  const {FunAsrProcess}=require('../../../server/boundaries/FunAsrProcess'),previous=process.env.FFMPEG_PATH
+  const binary=Path.join(dir,'ffmpeg-fixture')
+  // A test executable verifies invocation, without needing an external binary.
+  await fs.writeFile(binary,'#!/bin/sh\nfor arg do output="$arg"; done\nprintf pcm-fixture > "$output"\n',{mode:0o700})
+  process.env.FFMPEG_PATH=binary
+  try {const provider=new FunAsrProcess({},manager);provider.request=async(stage,value)=>{assert.equal((await fs.readFile(value.path)).toString(),'pcm-fixture');return {realInference:true,modelId:stage+'-fixture',duration:.1}};await provider.transcribe('sensevoice-small',Buffer.alloc(1600),.1,dir);assert.equal(provider.inferenceCalls,1)}
+  finally {if(previous===undefined)delete process.env.FFMPEG_PATH;else process.env.FFMPEG_PATH=previous}
+ })
  it('calls dummy localhost JSON once, sends text only, and counts before network',async()=>{
   let calls=0,captured
   const server=http.createServer((req,res)=>{let body='';req.on('data',b=>body+=b);req.on('end',()=>{calls++;captured=JSON.parse(body);assert.equal(req.url,'/v1/chat/completions');assert.equal(req.headers.authorization,'Bearer dummy-llm-key');const data=JSON.parse(captured.messages[1].content);res.setHeader('Content-Type','application/json');judge(data).then(answer=>res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(answer)}}]})))})})
