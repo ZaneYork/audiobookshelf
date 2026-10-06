@@ -1,6 +1,6 @@
 <template>
   <div class="w-full my-2">
-    <div class="w-full bg-primary px-6 py-2 flex items-center cursor-pointer" @click.stop="clickBar">
+    <div class="w-full bg-primary px-6 py-2 flex items-center cursor-pointer" role="button" tabindex="0" :aria-expanded="expanded" @keydown.enter.self.prevent="clickBar" @keydown.space.self.prevent="clickBar" @click.stop="clickBar">
       <p class="pr-4">{{ $strings.HeaderChapters }}</p>
       <span class="bg-black-400 rounded-xl py-1 px-2 text-sm font-mono">{{ chapters.length }}</span>
       <div class="grow" />
@@ -10,28 +10,28 @@
       </div>
     </div>
     <transition name="slide">
-      <table class="text-sm tracksTable" v-show="expanded || keepOpen">
-        <tr>
+      <tables-windowed-table v-if="expanded || keepOpen" :rows="chapters" :columns="4" :label="$strings.HeaderChapters" :initial-scroll="tableScroll" @scroll-position="tableScroll = $event">
+        <template #header><tr>
           <th class="text-left w-16"><span class="px-4">Id</span></th>
           <th class="text-left">{{ $strings.LabelTitle }}</th>
           <th class="text-center">{{ $strings.LabelStart }}</th>
           <th class="text-center">{{ $strings.LabelDuration }}</th>
-        </tr>
-        <tr v-for="chapter in chapters" :key="chapter.id">
+        </tr></template>
+        <template #row="{ row, index }"><tr :key="row.id" :aria-rowindex="index + 2">
           <td class="text-left">
-            <p class="px-4">{{ chapter.id }}</p>
+            <p class="px-4">{{ row.id }}</p>
           </td>
-          <td dir="auto">
-            {{ chapter.title }}
+          <td dir="auto" :title="row.title">
+            {{ row.title }}
           </td>
-          <td class="font-mono text-center hover:underline cursor-pointer" @click.stop="goToTimestamp(chapter.start)">
-            {{ $secondsToTimestamp(chapter.start) }}
-          </td>
+          <td class="font-mono text-center"><button class="underline" @click.stop="goToTimestamp(row.start)">
+            {{ $secondsToTimestamp(row.start) }}
+            </button></td>
           <td class="font-mono text-center">
-            {{ $secondsToTimestamp(Math.max(0, chapter.end - chapter.start)) }}
+            {{ $secondsToTimestamp(Math.max(0, row.end - row.start)) }}
           </td>
-        </tr>
-      </table>
+        </tr></template>
+      </tables-windowed-table>
     </transition>
   </div>
 </template>
@@ -47,6 +47,7 @@ export default {
   },
   data() {
     return {
+      tableScroll: 0,
       expanded: false
     }
   },

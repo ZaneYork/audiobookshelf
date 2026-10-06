@@ -665,6 +665,11 @@ class Book extends Model {
    *
    * @param {string} libraryItemId
    */
+  toOldJSONDetail(libraryItemId) {
+    return { ...this.toOldJSONMinified(), libraryItemId,
+      metadata: this.oldMetadataToJSONExpanded(), ebookFile: structuredClone(this.ebookFile) }
+  }
+
   toOldJSONExpanded(libraryItemId) {
     if (!libraryItemId) {
       throw new Error(`[Book] Cannot convert to old JSON because libraryItemId is not provided`)

@@ -34,6 +34,44 @@ describe('LibraryItemController', () => {
     await Database.sequelize.sync({ force: true })
   })
 
+  describe('opt-in detail projection', () => {
+    let libraryItem
+    beforeEach(async () => {
+      const library = await Database.libraryModel.create({ name: 'Synthetic', mediaType: 'book' })
+      const folder = await Database.libraryFolderModel.create({ path: '/synthetic', libraryId: library.id })
+      const audioFiles = [0, 1].map((i) => ({ index: i + 1, ino: 'f' + i, duration: 10,
+        metadata: { filename: 'track-' + i + '.wav', ext: '.wav', path: '/synthetic/track-' + i + '.wav', size: 100, mtimeMs: 1 } }))
+      const chapters = [{ id: 1, title: 'Chapter', start: 0, end: 20 }]
+      const book = await Database.bookModel.create({ title: 'Synthetic', audioFiles, chapters, duration: 20 })
+      const item = await Database.libraryItemModel.create({ mediaId: book.id, mediaType: 'book', libraryId: library.id,
+        libraryFolderId: folder.id, libraryFiles: audioFiles })
+      libraryItem = await Database.libraryItemModel.getExpandedById(item.id)
+    })
+    async function response(query) {
+      const res = { json: sinon.spy(), sendStatus: sinon.spy() }
+      await LibraryItemController.findOne.bind(apiRouter)({ query, libraryItem, user: {} }, res)
+      return res
+    }
+    it('preserves the legacy expanded contract and opt-in counts', async () => {
+      const legacy = await response({ expanded: 1 })
+      expect(legacy.json.firstCall.args[0]).to.deep.equal(libraryItem.toOldJSONExpanded())
+      const compact = (await response({ expanded: 1, view: 'detail' })).json.firstCall.args[0]
+      expect(compact.detailVersion).to.equal(1)
+      expect(compact.media.numTracks).to.equal(2)
+      expect(compact.media.numChapters).to.equal(1)
+      expect(compact.media.metadata).to.deep.equal(legacy.json.firstCall.args[0].media.metadata)
+      expect(compact.media).to.not.have.any.keys('tracks', 'audioFiles', 'chapters')
+    })
+    it('defers lean track rows and preserves chapter timestamps', async () => {
+      const tracks = (await response({ view: 'rows', table: 'tracks' })).json.firstCall.args[0].rows
+      expect(tracks.map((t) => t.startOffset)).to.deep.equal([0, 10])
+      expect(tracks[0].metadata).to.deep.equal({ filename: 'track-0.wav' })
+      const chapters = (await response({ view: 'rows', table: 'chapters' })).json.firstCall.args[0].rows
+      expect(chapters).to.deep.equal(libraryItem.media.chapters)
+      expect((await response({ view: 'rows', table: 'invalid' })).sendStatus.calledWith(400)).to.be.true
+    })
+  })
+
   describe('checkRemoveAuthorsAndSeries', () => {
     let libraryItem1Id
     let libraryItem2Id

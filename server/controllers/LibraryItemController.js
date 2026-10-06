@@ -69,8 +69,23 @@ class LibraryItemController {
    */
   async findOne(req, res) {
     const includeEntities = (req.query.include || '').split(',')
-    if (req.query.expanded == 1) {
-      const item = req.libraryItem.toOldJSONExpanded()
+    // New opt-in presentation views. Legacy expanded is unchanged; playback/download
+    // retain their complete independent contracts. SQLite still parses JSON columns.
+    if (req.libraryItem.mediaType === 'book' && req.query.view === 'rows') {
+      if (req.query.table === 'chapters') return res.json({ rows: structuredClone(req.libraryItem.media.chapters || []) })
+      if (req.query.table !== 'tracks') return res.sendStatus(400)
+      return res.json({ rows: req.libraryItem.media.getTracklist(req.libraryItem.id).map((track) => ({
+        index: track.index, title: track.title, duration: track.duration, startOffset: track.startOffset,
+        metadata: { filename: track.metadata?.filename }
+      })) })
+    }
+    if (req.query.expanded == 1 || req.query.view === 'detail') {
+      const compact = req.query.view === 'detail' && req.libraryItem.mediaType === 'book'
+      const item = compact ? {
+        ...req.libraryItem.toOldJSONMinified(), detailVersion: 1,
+        media: req.libraryItem.media.toOldJSONDetail(req.libraryItem.id),
+        libraryFiles: req.libraryItem.getLibraryFilesJson().filter((file) => file.fileType === 'ebook')
+      } : req.libraryItem.toOldJSONExpanded()
 
       // Include users media progress
       if (includeEntities.includes('progress')) {
