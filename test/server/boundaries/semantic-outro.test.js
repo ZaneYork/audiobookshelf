@@ -78,6 +78,17 @@ describe('Production semantic manifest without repeated template or manual appro
       await f.manager.automatic.setPreference(f.item,f.user,{enabled:false});assert.equal((await f.manager.get(f.item,null,0,0,false,f.user)).enabled,false)
     } finally {await f.close()}
   })
+  it('commits an upgraded cached window after the small-model stage is explicitly skipped', async () => {
+    const f=await fixture()
+    try {
+      await f.manager.automatic.tiered.transcript(f.item,f.model.units[0],[5,60],'asset','paraformer-zh')
+      await f.manager.automatic.process(f.job)
+      const record=await f.manager.read(f.manager.automatic.key(f.item)),manifest=await f.manager.get(f.item,null,0,0,false,f.user)
+      assert.equal(record.state,'reliable-segments');assert.equal(manifest.enabled,true);assert.equal(manifest.segments.length,1)
+      assert.deepEqual(f.calls.map(c=>[c.stage,c.offset]),[['paraformer-zh',5],['paraformer-zh',34.5]])
+      assert.ok(record.transcripts.every(t=>t.modelId==='paraformer-zh-fixture'))
+    } finally {await f.close()}
+  })
   it('continues current-unit evidence when template learning is unavailable', async () => {
     const f=await fixture(3)
     try {f.manager.automatic.tiered.learn=async()=>{throw Error('Template representative unavailable')};await f.manager.automatic.process(f.job);const record=await f.manager.read(f.manager.automatic.key(f.item));assert.equal(record.templateFailures.length,1);assert.equal((await f.manager.get(f.item,null,0,0,false,f.user)).segments.length,2)}finally{await f.close()}

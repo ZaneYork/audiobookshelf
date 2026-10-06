@@ -316,6 +316,8 @@ class AutomaticBookManager {
       const result = await this.tiered.semantic(item, unit, assetRevision)
       for (const stage of result.stages || []) {
         const t = stage.transcript
+        // Cached upgraded inputs may explicitly skip the small-model stage.
+        if (!t) continue
         if (!transcripts.some(value => value.id === t.id)) transcripts.push({ id: t.id, unitId: t.unitId, kind: t.kind, start: t.start, end: t.end, provider: t.provider, modelId: t.modelId, realInference: t.realInference, text: t.text, sentences: [], alignmentValid: t.alignmentValid, alignmentReason: t.alignmentReason, annotation: t.semanticAnnotation || null, candidateInterval: require('./LlmOutroAnnotation').candidateInterval(t) })
       }
       const { stages, ...evidence } = result
