@@ -118,7 +118,7 @@ export default class LocalAudioPlayer extends EventEmitter {
   }
   evtTimeupdate() {
     this.refreshBoundaries()
-    if (!this.player.seeking && !this.boundaryPending) {
+    if (!this.isHlsTranscode && !this.player.seeking && !this.boundaryPending) {
       const action = this.boundaryPolicy?.action(this.getCurrentTime(), !this.player.paused, this.ctx.sleepTimerSet)
       if (action?.complete) this.completeBoundary(action)
       else if (action) {
