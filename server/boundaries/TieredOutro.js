@@ -14,7 +14,7 @@ class TieredOutro {
   get configured() { return this.provider.configured }
   get scopedEdges() { return !this.options.semanticJudge || this.options.semanticContract === require('./SemanticEdgeAnnotation').VERSION }
   close() { this.provider.close(); this.aligner.close() }
-  async identity() { const ids = []; for (const stage of STAGES) ids.push(await this.provider.identity(stage)); return hash([Policy.VERSION, require('./LlmOutroAnnotation').VERSION, this.scopedEdges ? require('./SemanticEdgeAnnotation').VERSION : null, this.scopedEdges ? require('./SemanticEdgeDecision').VERSION : null, require('./KnownEdgeTemplate').VERSION, this.options.semanticJudgeIdentity || (await this.automatic.manager.llm?.context())?.identity || null, ...ids, this.aligner.configured ? await this.aligner.identity() : null]) }
+  async identity() { const ids = []; for (const stage of STAGES) ids.push(await this.provider.identity(stage)); return hash([Policy.VERSION, require('./BoundedCifAlignment').VERSION, require('./LlmOutroAnnotation').VERSION, this.scopedEdges ? require('./SemanticEdgeAnnotation').VERSION : null, this.scopedEdges ? require('./SemanticEdgeDecision').VERSION : null, require('./KnownEdgeTemplate').VERSION, this.options.semanticJudgeIdentity || (await this.automatic.manager.llm?.context())?.identity || null, ...ids, this.aligner.configured ? await this.aligner.identity() : null]) }
   async annotate(transcript, context) {
     try { return await require('./LlmOutroAnnotation').annotate(this.automatic.manager, transcript, context?.judge, context?.identity) }
     catch { return { ...transcript, semanticAnnotation: { classification: 'uncertain', executable: false, reason: 'Configured semantic annotator unavailable or result invalid' } } }
@@ -38,7 +38,7 @@ class TieredOutro {
     for (const row of entries) {
       const key = 'tiered-asr-' + hash([assetRevision, info.proofs, unit.id, row.range, info.modelId])
       if (row.id !== key) continue
-      const value = await manager.read(key)
+      const value = require('./BoundedCifAlignment').recover(await manager.read(key))
       if (value?.id === key && value.modelId === info.modelId && value.unitId === unit.id && value.start === row.range[0] && value.end === row.range[1] && value.realInference && (value.alignmentValid || this.aligner.configured) && Math.abs(value.duration-(row.range[1]-row.range[0]))<=.02) return { range: row.range, transcript: value }
     }
     return null
@@ -49,15 +49,16 @@ class TieredOutro {
     // Unique source seconds still deduplicate in the original book ledger.
     const key = 'tiered-asr-' + hash([assetRevision, proofs, unit.id, range, modelId])
     const cached = await manager.read(key)
-    if (cached) { await this.rememberWindow(info, key, range, cached); return cached }
+    if (cached) { const bounded=require('./BoundedCifAlignment').recover(cached);await this.rememberWindow(info, key, range, bounded); return bounded }
     await this.automatic.charge(item, unit, kind, range, true)
     const pcm = await this.automatic.pcm(unit, range)
     const result = await this.provider.transcribe(stage, pcm, range[1] - range[0], manager.directory)
     if (result.modelId !== modelId) throw Error('Local ASR identity changed')
     const value = { ...result, id: key, unitId: unit.id, kind, start: range[0], end: range[1], purpose }
     await manager.write(key, value)
-    await this.rememberWindow(info, key, range, value)
-    return value
+    const bounded=require('./BoundedCifAlignment').recover(value)
+    await this.rememberWindow(info, key, range, bounded)
+    return bounded
   }
   async align(item, unit, transcript, assetRevision, stage) {
     if (stage !== 'paraformer-zh' || !this.aligner.configured) return transcript
@@ -153,7 +154,7 @@ class TieredOutro {
       const sourceUnit=model.units.find(u=>u.id!==unit.id&&segment.start>=u.start&&segment.end<=u.end)
       if(!sourceUnit)continue
       for(const stage of STAGES){
-        const range=Budget.plan(sourceUnit,kind),info=await this.cacheIdentity(sourceUnit,assetRevision,stage),id='tiered-asr-'+hash([assetRevision,info.proofs,sourceUnit.id,range,info.modelId]),t=await manager.read(id)
+        const range=Budget.plan(sourceUnit,kind),info=await this.cacheIdentity(sourceUnit,assetRevision,stage),id='tiered-asr-'+hash([assetRevision,info.proofs,sourceUnit.id,range,info.modelId]),t=require('./BoundedCifAlignment').recover(await manager.read(id))
         if(!t?.realInference||!t.alignmentValid||!t.words?.length)continue
         const first=t.words.findIndex(w=>Math.abs(t.start+w.start-segment.start)<=.18),last=t.words.findIndex(w=>Math.abs(t.start+w.end-segment.end)<=.18)
         if(first<0||last<first)continue
@@ -165,7 +166,7 @@ class TieredOutro {
     if(!refs.length)return null
     const window=await this.automatic.window(item,unit,kind,assetRevision),opposite=await this.automatic.window(item,unit,kind==='intro'?'outro':'intro',assetRevision),Known=require('./KnownEdgeTemplate')
     for(const summary of refs.slice(-16)){
-      const sourceUnit=model.units.find(u=>u.id===summary.unitId),t=await manager.read(summary.id)
+      const sourceUnit=model.units.find(u=>u.id===summary.unitId),t=require('./BoundedCifAlignment').recover(await manager.read(summary.id))
       if(!sourceUnit||!t?.realInference||!t.alignmentValid)continue
       const proofs=[];for(const part of sourceUnit.parts)proofs.push([part.fileId,(await manager.sourceIdentity.inspect(part.track)).signature])
       if(t.id!=='tiered-asr-'+hash([assetRevision,proofs,sourceUnit.id,[t.start,t.end],t.modelId]))continue
