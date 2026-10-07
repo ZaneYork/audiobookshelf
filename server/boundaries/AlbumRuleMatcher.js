@@ -86,28 +86,28 @@ function anchors(rule,t) {
 function candidate(rule,t,unit,negativeTexts=[]) {
   if(!validTranscript(t,unit))return {ok:false,reason:'invalid-or-incomplete-real-alignment'}
   if(rule.kind==='outro' && t.excludedTerminalUnits?.length)return {ok:false,reason:'unrecognized-terminal-unit-preserved'}
-  const found=anchors(rule,t),accepted=[]
+  const found=anchors(rule,t),accepted=[],blocks=new Set()
   for(const h of found) {
     const body=rule.kind==='intro'?t.words[h.last+1]:t.words[h.first-1]
-    if(!body || rule.kind==='outro' && h.last!==t.words.length-1)continue
-    if(require('./SemanticEdgeAnnotation').preservationIssue(t,{firstWord:h.first,lastWord:h.last},rule.kind))continue
+    if(!body || rule.kind==='outro' && h.last!==t.words.length-1){blocks.add('adjacent-body-or-terminal-completeness');continue}
+    const preservation=require('./SemanticEdgeAnnotation').preservationIssue(t,{firstWord:h.first,lastWord:h.last},rule.kind);if(preservation){blocks.add(preservation);continue}
     const duration=h.end-h.start
-    if(duration<1 || duration>90 || duration>(unit.end-unit.start)*.45)continue
+    if(duration<1 || duration>90 || duration>(unit.end-unit.start)*.45){blocks.add('block-duration-or-chapter-body-limit');continue}
     const reference=rule.references.map(ref=>{const a=tokens(normalize(h.text),rule.mode),b=tokens(normalize(ref.text),rule.mode);return {ref,score:1-distance(a,b)/Math.max(a.length,b.length)}}).sort((a,b)=>b.score-a.score)[0]
-    if(!reference || reference.score<.8 || duration>reference.ref.duration*1.6+2)continue
+    if(!reference || reference.score<.8 || duration>reference.ref.duration*1.6+2){blocks.add('complete-reference-disagreement');continue}
     // A welcome quoted after narrative is not a chapter opening. A confirmed
     // cold-open reference can preserve its own preceding body, but that body
     // arrangement is not generalized to unreviewed chapters by pronunciation.
-    if(rule.kind==='intro' && h.first>0 && !rule.references.some(r=>r.unitId===unit.id))continue
-    if(require('./AutomaticPolicy').disallowed(h.text))continue
+    if(rule.kind==='intro' && h.first>0 && !rule.references.some(r=>r.unitId===unit.id)){blocks.add('opening-after-body-needs-chapter-context-proof');continue}
+    if(require('./AutomaticPolicy').disallowed(h.text)){blocks.add('body-preservation-negative');continue}
     const ht=tokens(normalize(h.text),rule.mode),rt=tokens(normalize(reference.ref.text),rule.mode),n=Math.min(8,ht.length,rt.length)
-    if(distance(ht.slice(0,n),rt.slice(0,n))/n>.25 || distance(ht.slice(-n),rt.slice(-n))/n>.25)continue
-    if(negativeHit(rule,negativeTexts))return {ok:false,reason:'same-album-body-or-opposite-edge-negative-hit'}
+    if(distance(ht.slice(0,n),rt.slice(0,n))/n>.25 || distance(ht.slice(-n),rt.slice(-n))/n>.25){blocks.add('complete-block-prefix-or-suffix-disagreement');continue}
+    if(negativeHit(rule,negativeTexts))return {ok:false,reason:'same-album-body-or-opposite-edge-negative-hit',anchorHits:found.length,blocks:['same-album-body-or-opposite-edge-negative-hit']}
     accepted.push({...h,referenceId:reference.ref.id,fullBlockScore:reference.score,bodyStart:t.start+body.start,bodyEnd:t.start+body.end,firstWord:h.first,lastWord:h.last})
   }
   const best=[]
   for(const hit of accepted.sort((a,b)=>b.score-a.score || (b.last-b.first)-(a.last-a.first)))if(!best.some(h=>hit.first<=h.last && h.first<=hit.last))best.push(hit)
-  if(best.length!==1)return {ok:false,reason:best.length?'ambiguous-rule-hit':'no-safe-complete-block-hit',anchorHits:found.length}
+  if(best.length!==1)return {ok:false,reason:best.length?'ambiguous-rule-hit':'no-safe-complete-block-hit',anchorHits:found.length,blocks:[...blocks]}
   return {ok:true,...best[0]}
 }
 function covers(ranges,start,end,unit,transcriptIds) {
@@ -132,7 +132,7 @@ function expand(kind,anchor,unit,proof) {
 }
 function match(rule,full,confirmation,unit,options={}) {
   const a=candidate(rule,full,unit,options.negativeTexts),b=candidate(rule,confirmation,unit,options.negativeTexts)
-  const fail=reason=>({ok:false,route:VERSION,ruleId:rule.id,ruleVersion:rule.version,reason})
+  const fail=reason=>({ok:false,route:VERSION,ruleId:rule.id,ruleVersion:rule.version,mode:rule.mode,reason,textMatched:a.ok||a.anchorHits>0,candidateBlockReasons:a.ok?b.blocks||[]:a.blocks||[]})
   if(!a.ok)return fail(a.reason);if(!b.ok)return fail('independent-confirmation-'+b.reason)
   if(full.id===confirmation.id || full.modelId!==confirmation.modelId || confirmation.start<full.start-.02 || confirmation.end>full.end+.02 || !(rule.kind==='intro'?Math.abs(full.start-confirmation.start)<=.02 && full.end-confirmation.end>=.5:Math.abs(full.end-confirmation.end)<=.02 && confirmation.start-full.start>=.5))return fail('confirmation-not-distinct-contained-source-input')
   const delta=Math.max(Math.abs(a.start-b.start),Math.abs(a.end-b.end),Math.abs(a.bodyStart-b.bodyStart),Math.abs(a.bodyEnd-b.bodyEnd))
@@ -140,6 +140,6 @@ function match(rule,full,confirmation,unit,options={}) {
   const anchor={start:Math.max(a.start,b.start),end:Math.min(a.end,b.end)},proof={fullTranscriptId:full.id,confirmationTranscriptId:confirmation.id,windowStart:full.start,windowEnd:full.end,firstWord:full.excludedInitialUnits?.length || confirmation.excludedInitialUnits?.length?-1:a.firstWord,lastWord:a.lastWord,wordCount:full.words.length,bodyStart:Math.min(a.bodyStart,b.bodyStart),bodyEnd:Math.max(a.bodyEnd,b.bodyEnd),nonBodyRanges:options.nonBodyRanges||[]}
   const range=expand(rule.kind,anchor,unit,proof)
   if(range.start<unit.start || range.end>unit.end || range.end<=range.start || rule.kind==='intro' && unit.end-range.end<10 || rule.kind==='outro' && range.start-unit.start<10)return fail('range-outside-chapter-or-body-context')
-  return {ok:true,policy:VERSION,route:VERSION,kind:rule.kind,ruleId:rule.id,ruleVersion:rule.version,albumId:rule.albumId,engineVersion:VERSION,start:range.start,end:range.end,windowStart:0,text:a.text,fullTranscriptId:full.id,confirmationTranscriptId:confirmation.id,referenceId:a.referenceId,score:Math.min(a.score,b.score),fullBlockScore:a.fullBlockScore,boundaryDelta:delta,anchor:range.anchor,boundaryProof:{...proof,nonBodyRanges:undefined},extensionReasons:range.reasons,nonBodyEvidenceIds:range.nonBodyEvidenceIds,bodyNegative:true,independentConfirmed:true,unitId:unit.id,unitVersion:unit.version}
+  return {ok:true,policy:VERSION,route:VERSION,kind:rule.kind,mode:rule.mode,textMatched:true,ruleId:rule.id,ruleVersion:rule.version,albumId:rule.albumId,engineVersion:VERSION,start:range.start,end:range.end,windowStart:0,text:a.text,fullTranscriptId:full.id,confirmationTranscriptId:confirmation.id,referenceId:a.referenceId,score:Math.min(a.score,b.score),fullBlockScore:a.fullBlockScore,boundaryDelta:delta,anchor:range.anchor,boundaryProof:{...proof,nonBodyRanges:undefined},extensionReasons:range.reasons,nonBodyEvidenceIds:range.nonBodyEvidenceIds,bodyNegative:true,independentConfirmed:true,unitId:unit.id,unitVersion:unit.version}
 }
 module.exports={VERSION,normalize,compile,anchors,candidate,match,expand,validTranscript,negativeHit}

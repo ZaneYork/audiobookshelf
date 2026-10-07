@@ -96,12 +96,25 @@ class AlbumRules {
     }
   }
   evaluate(rules,c,approvals=[],reviewerId=null){
-    const rows=[],hits=[],units=new Map(c.model.units.map(u=>[u.id,u])),blocked=new Set(rules.filter(r=>Matcher.negativeHit(r,c.corpus.negativeTexts)).map(r=>r.id))
+    const rulesSignature=hash(rules.map(publicRule)),rows=[],hits=[],units=new Map(c.model.units.map(u=>[u.id,u])),retainedHits=new Map(c.state.hits.map(h=>[h.unitId+':'+h.kind+':'+h.ruleId+':'+h.ruleVersion,h])),manualByUnit=new Map(),blocked=new Set(rules.filter(r=>Matcher.negativeHit(r,c.corpus.negativeTexts)).map(r=>r.id))
+    for(const segment of c.manual?.segments||[]){const unit=Review.ownerOf(c.model.units,segment.start);if(!unit||segment.end>unit.end)continue;const key=unit.id+':'+segment.kind;if(!manualByUnit.has(key))manualByUnit.set(key,[]);manualByUnit.get(key).push(segment)}
     for(const edge of c.corpus.edges){
       const unit=units.get(edge.unitId);if(!unit)continue
+      const resolution=edge.modelResolution,scopedReference=resolution && c.corpus.references.find(r=>r.id===resolution.referenceId&&r.approved&&rules.some(rule=>rule.albumId===r.albumId)&&r.unitId===unit.id)
+      let semanticResolution=null
+      if(scopedReference && resolution.rulesSignature===rulesSignature && resolution.unitVersion===unit.version && resolution.fullTranscriptId===edge.full?.id && resolution.confirmationTranscriptId===edge.confirmation?.id){
+        const decided=require('./SemanticEdgeDecision').decide({transcript:edge.full,annotation:resolution.fullAnnotation,judgeIdentity:resolution.judgeIdentity},{transcript:edge.confirmation,annotation:resolution.confirmationAnnotation,judgeIdentity:resolution.judgeIdentity},edge.kind)
+        if(decided.ok)semanticResolution=decided
+      }
       const attempts=rules.filter(r=>r.kind===edge.kind).map(rule=>{
         if(blocked.has(rule.id))return {ok:false,ruleId:rule.id,ruleVersion:rule.version,reason:'same-album-body-or-opposite-edge-negative-hit'}
-        let result=Matcher.match(rule,edge.full,edge.confirmation,unit,{nonBodyRanges:edge.nonBodyRanges})
+        const possibleRetained=retainedHits.get(unit.id+':'+edge.kind+':'+rule.id+':'+rule.version),reviewedHit=possibleRetained?.fullTranscriptId===edge.full?.id && possibleRetained?.confirmationTranscriptId===edge.confirmation?.id?possibleRetained:null
+        const retained=reviewedHit?.evidence?.humanNonBodyReview
+        const retainedRanges=(retained?.intervals||[]).map(r=>({...r,unitId:unit.id,unitVersion:unit.version,transcriptIds:[edge.full.id,edge.confirmation.id],method:'human-reviewed-non-body',reviewerId:retained.reviewerId}))
+        const scoped=semanticResolution && rule.id===resolution.ruleId && rule.version===resolution.ruleVersion?{...rule,references:[...rule.references,scopedReference]}:rule
+        let result=Matcher.match(scoped,edge.full,edge.confirmation,unit,{nonBodyRanges:[...edge.nonBodyRanges||[],...retainedRanges]})
+        if(result.ok && scoped!==rule && Math.max(Math.abs(result.anchor.start-semanticResolution.start),Math.abs(result.anchor.end-semanticResolution.end))<=.180001)result.modelResolution={id:resolution.id,inputId:resolution.judgeIdentity,fullAnnotationInputId:resolution.fullAnnotation.inputId,confirmationAnnotationInputId:resolution.confirmationAnnotation.inputId,ruleUnchanged:true,ruleReuseAudit:resolution.ruleReuseAudit}
+        if(result.ok && retained)result.humanNonBodyReview=retained
         if(result.ok && reviewerId && approvals.includes(edge.key)){
           const p=result.boundaryProof,intervals=edge.kind==='intro'?[...[p.firstWord===0 && p.windowStart<=unit.start+.02?[unit.start,result.anchor.start]:null].filter(Boolean),[result.anchor.end,p.bodyStart]]:[[p.bodyEnd,result.anchor.start],...[p.lastWord===p.wordCount-1 && p.windowEnd>=unit.end-.25?[result.anchor.end,unit.end]:null].filter(Boolean)]
           const reviewed=intervals.filter(([start,end])=>end>start && start>=unit.start && end<=unit.end).map(([start,end])=>({start,end,unitId:unit.id,unitVersion:unit.version,transcriptIds:[p.fullTranscriptId,p.confirmationTranscriptId],method:'human-reviewed-non-body',evidenceId:'gap-review-'+hash([reviewerId,edge.key,rule.id,rule.version,start,end]),reviewerId}))
@@ -109,17 +122,22 @@ class AlbumRules {
           if(result.ok)result.humanNonBodyReview={reviewerId,edgeKey:edge.key,intervals:reviewed.map(({start,end,evidenceId})=>({start,end,evidenceId}))}
         }
         return result
-      }),candidates=attempts.filter(r=>r.ok)
+      }),allCandidates=attempts.filter(r=>r.ok),resolved=allCandidates.find(r=>r.modelResolution),candidates=resolved?[resolved]:allCandidates
       const unique=new Set(candidates.map(r=>`${r.start.toFixed(2)}:${r.end.toFixed(2)}`))
       let status=unique.size>1?'conflict':candidates.length?'matched':'uncovered'
       const result=candidates.sort((a,b)=>b.score-a.score)[0]
       const explicit=c.manual?.chapterEdits?.[unit.chapterId]===unit.version
-      const prior=(c.manual?.segments||[]).filter(s=>s.kind===edge.kind && s.start>=unit.start && s.end<=unit.end && s.reviewStatus==='approved')
+      const prior=(manualByUnit.get(unit.id+':'+edge.kind)||[]).filter(s=>s.reviewStatus==='approved')
       if(explicit && result && !prior.some(s=>Math.abs(s.start-result.start)<.002 && Math.abs(s.end-result.end)<.002))status='manual-protected'
       if(status==='matched')hits.push({...result,id:'album-hit-'+hash([c.source.assetRevision,unit.id,result.ruleId,result.ruleVersion,result.start,result.end]),chapterId:unit.chapterId,chapterVersion:unit.version,reviewStatus:'approved',evidence:{...result,anchor:result.anchor,approval:'album-rule-preview-apply'}})
-      rows.push({key:edge.key,chapterId:unit.chapterId,title:unit.title,unitId:unit.id,kind:edge.kind,status,ruleAttempts:attempts.map(r=>({ruleId:r.ruleId,version:r.ruleVersion,ok:r.ok,reason:r.reason||null})),reason:status==='uncovered'?'No safe independent rule hit; semantic review may be needed':status==='manual-protected'?'Explicit chapter edit is protected':status==='conflict'?'Rules disagree':undefined,match:result?{ruleId:result.ruleId,ruleVersion:result.ruleVersion,score:result.score,anchor:result.anchor,range:{start:result.start,end:result.end},extensionReasons:result.extensionReasons}:null,previous:prior.map(s=>({start:s.start,end:s.end}))})
+      rows.push({key:edge.key,chapterId:unit.chapterId,title:unit.title,unitId:unit.id,kind:edge.kind,status,ruleAttempts:attempts.map(r=>({ruleId:r.ruleId,version:r.ruleVersion,mode:r.mode,ok:r.ok,textMatched:r.textMatched??null,candidateBlockReasons:r.candidateBlockReasons||[],reason:r.reason||null})),reason:status==='uncovered'?'No safe independent rule hit; semantic review may be needed':status==='manual-protected'?'Explicit chapter edit is protected':status==='conflict'?'Rules disagree':undefined,match:result?{ruleId:result.ruleId,ruleVersion:result.ruleVersion,score:result.score,anchor:result.anchor,range:{start:result.start,end:result.end},extensionReasons:result.extensionReasons}:null,previous:prior.map(s=>({start:s.start,end:s.end}))})
     }
-    return {rows,hits,counts:{matched:rows.filter(r=>r.status==='matched').length,uncovered:rows.filter(r=>r.status==='uncovered').length,conflicts:rows.filter(r=>r.status==='conflict'||r.status==='manual-protected').length}}
+    const grouped=new Map()
+    for(const hit of hits){if(!grouped.has(hit.unitId))grouped.set(hit.unitId,[]);grouped.get(hit.unitId).push(hit)}
+    const unsafe=new Set()
+    for(const [id,values] of grouped){const u=units.get(id),sorted=[...values].sort((a,b)=>a.start-b.start);if(sorted.some((h,i)=>i && h.start<sorted[i-1].end) || values.reduce((total,h)=>total+h.end-h.start,0)>u.end-u.start-10)unsafe.add(id)}
+    for(const row of rows)if(unsafe.has(row.unitId)&&row.status==='matched'){row.status='conflict';row.reason='Combined intro/outro would overlap or remove protected body'}
+    return {rows,hits:hits.filter(h=>!unsafe.has(h.unitId)),counts:{matched:rows.filter(r=>r.status==='matched').length,uncovered:rows.filter(r=>r.status==='uncovered').length,conflicts:rows.filter(r=>r.status==='conflict'||r.status==='manual-protected').length}}
   }
   async preview(item,input,user=null){
     const c=await this.context(item)
@@ -151,18 +169,20 @@ class AlbumRules {
   }
   async overlay(item,manifest){
     const model=Review.chapters(item),state=await this.manager.read(this.key(item))
-    if(state?.assetRevision!==manifest.assetRevision || state.geometryRevision!==model.geometryRevision || state.engineVersion!==Matcher.VERSION)return manifest
-    const segments=[...manifest.segments],manual=await this.manager.read(this.manager.key(item.id))
+    const base=manifest.segments.filter(s=>s.evidence?.route!=='album-rule-v1')
+    if(state?.assetRevision!==manifest.assetRevision || state.geometryRevision!==model.geometryRevision || state.engineVersion!==Matcher.VERSION)return {...manifest,segments:base,manifestRevision:base.length===manifest.segments.length?manifest.manifestRevision:hash([manifest.assetRevision,manifest.enabled,base])}
+    const manual=await this.manager.read(this.manager.key(item.id)),units=new Map(model.units.map(u=>[u.id,u])),ruleVersions=new Set(state.rules.map(r=>r.id+':'+r.version)),groups=new Map(model.units.map(u=>[u.id,[]])),removed=new Set(),added=[]
+    for(const segment of base){let lo=0,hi=model.units.length;while(lo<hi){const mid=(lo+hi)>>1;if(model.units[mid].end<=segment.start)lo=mid+1;else hi=mid}for(let i=lo;i<model.units.length&&model.units[i].start<segment.end;i++)groups.get(model.units[i].id).push(segment)}
     for(const hit of state.hits||[]){
-      const unit=model.units.find(u=>u.id===hit.unitId),rule=state.rules.find(r=>r.id===hit.ruleId && r.version===hit.ruleVersion)
-      if(!unit || !rule || hit.start<unit.start || hit.end>unit.end || hit.unitVersion!==unit.version)continue
-      const overlaps=segments.filter(s=>s.start<hit.end && s.end>hit.start)
+      const unit=units.get(hit.unitId)
+      if(!unit || !ruleVersions.has(hit.ruleId+':'+hit.ruleVersion) || hit.start<unit.start || hit.end>unit.end || hit.unitVersion!==unit.version)continue
+      const group=groups.get(unit.id),overlaps=group.filter(s=>!removed.has(s) && s.start<hit.end && s.end>hit.start)
       if(manual?.chapterEdits?.[unit.chapterId]===unit.version && !overlaps.some(s=>s.start===hit.start && s.end===hit.end))continue
       if(overlaps.some(s=>s.kind!==hit.kind || s.start<unit.start || s.end>unit.end))continue
-      for(const old of overlaps)segments.splice(segments.indexOf(old),1)
-      segments.push(hit)
+      for(const old of overlaps)removed.add(old)
+      added.push(hit);group.push(hit)
     }
-    segments.sort((a,b)=>a.start-b.start)
+    const segments=[...base.filter(s=>!removed.has(s)),...added.filter(s=>!removed.has(s))].sort((a,b)=>a.start-b.start)
     return {...manifest,segments,manifestRevision:hash([manifest.assetRevision,manifest.enabled,segments,state.revision]),albumRuleRevision:state.revision}
   }
   async matchCurrent(item,unit,assetRevision,kind,full,makeConfirmation){

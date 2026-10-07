@@ -25,6 +25,7 @@ class BoundaryManager {
     this.automatic = new (require('./AutomaticBookManager').AutomaticBookManager)(this, options.autoAsr || { binary: process.env.ABS_BOUNDARY_ASR_BINARY, model: process.env.ABS_BOUNDARY_ASR_MODEL, ffmpeg: options.ffmpeg, language: process.env.ABS_BOUNDARY_ASR_LANGUAGE,
       tiered: process.env.ABS_BOUNDARY_FUNASR_PYTHON && process.env.ABS_BOUNDARY_FUNASR_WORKER && process.env.ABS_BOUNDARY_FUNASR_MODELS ? { python: process.env.ABS_BOUNDARY_FUNASR_PYTHON, worker: process.env.ABS_BOUNDARY_FUNASR_WORKER, modelsRoot: process.env.ABS_BOUNDARY_FUNASR_MODELS } : null })
     this.albumRules = new (require('./AlbumRules').AlbumRules)(this)
+    this.bookRecognition = new (require('./BookRecognitionWorkflow').BookRecognitionWorkflow)(this,options.bookRecognition)
   }
   key(itemId, episodeId) {
     return hash([itemId, episodeId || null])

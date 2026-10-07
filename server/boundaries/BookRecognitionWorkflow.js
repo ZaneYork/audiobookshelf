@@ -1,0 +1,194 @@
+const {hash}=require('./contract')
+const Matcher=require('./AlbumRuleMatcher')
+const {publicRule}=require('./AlbumRules')
+const Edge=require('./SemanticEdgeAnnotation')
+const Decision=require('./SemanticEdgeDecision')
+const {BookRecognitionAdapter,annotationInput}=require('./BookRecognitionAdapter')
+const VERSION='book-rule-workflow-v1'
+const solved=new Set(['present','none','manual-locked'])
+const stamp=c=>hash([c.source.assetRevision,c.model.geometryRevision,c.state.revision,c.corpusRevision,c.markerRevision])
+function semanticState(c){const rules=[...new Set(c.state.rules.map(r=>JSON.stringify({kind:r.kind,mode:r.mode,parts:r.parts.map(p=>JSON.stringify(p.map(({tokens,number})=>({tokens,number})))).sort(),references:r.references.map(ref=>JSON.stringify([Matcher.normalize(ref.text),ref.duration,ref.unitId])).sort()})))].sort();return hash([rules,c.corpusRevision,c.markerRevision])}
+function failure(message){const e=Error(message);e.status=409;return e}
+
+class BookRecognitionWorkflow {
+  constructor(manager,options={}){this.manager=manager;this.adapter=options.adapter||new BookRecognitionAdapter(manager,options);this.running=new Map();this.maxRounds=options.maxRounds||null}
+  key(item){return 'book-rule-workflow-'+hash(item.id)}
+  async status(item,source=null,model=null){
+    const state=await this.manager.read(this.key(item))
+    if(!state || state.workflowVersion!==VERSION || source && source.assetRevision!==state.assetRevision || model && model.geometryRevision!==state.geometryRevision)return null
+    const c=await this.manager.albumRules.context(item)
+    if(state.ruleRevision!==c.state.revision || state.corpusRevision!==c.corpusRevision || state.markerRevision!==c.markerRevision){
+      const units=new Map(c.model.units.map(u=>[u.id,u])),rows=state.rows.map(r=>{const unit=units.get(r.unitId),locked=unit&&c.manual?.chapterEdits?.[unit.chapterId]===unit.version;return {...r,status:locked?'manual-locked':'unresolved',reason:'versions-changed-resumable',match:null,evidence:null}})
+      return {...state,state:this.running.has(item.id)?'running':'partial',reason:'versions-changed-resumable',rows,completed:rows.filter(r=>solved.has(r.status)).length,counts:{present:0,none:0,manual:rows.filter(r=>r.status==='manual-locked').length,unresolved:rows.filter(r=>r.status==='unresolved').length,conflict:0}}
+    }
+    return {...state,state:state.state==='running'&&!this.running.has(item.id)?'partial':state.state,reason:state.state==='running'&&!this.running.has(item.id)?'interrupted-resumable':state.reason}
+  }
+  async start(item,user){
+    if(item.mediaType!=='book')throw Error('Book required')
+    if(!user?.canUpdate)throw Error('Editor required')
+    const existing=this.running.get(item.id);if(existing)return existing.status
+    const c=await this.manager.albumRules.context(item)
+    const prior=await this.status(item,c.source,c.model)
+    const status={state:'running',total:c.model.units.length*2,completed:0}
+    const operation={status,promise:null};this.running.set(item.id,operation)
+    // Publish running before returning 202 so the first UI poll cannot observe
+    // an old idle/partial snapshot and stop polling. Preserve validated absence.
+    try{await this.persist(item,c,prior?.rows||this.rows(c,this.manager.albumRules.evaluate(c.state.rules,c)),'running',0,'starting')}catch(error){this.running.delete(item.id);throw error}
+    operation.promise=this.run(item,user).catch(async error=>{
+      const saved=await this.manager.read(this.key(item));if(saved)await this.manager.write(this.key(item),{...saved,state:'partial',reason:error.status===409?'versions-changed-resumable':'analysis-unavailable-resumable'})
+    }).finally(()=>this.running.delete(item.id))
+    return status
+  }
+  async wait(item){return this.running.get(item.id)?.promise}
+  async persist(item,c,rows,state,round,reason=null){
+    const counts={present:0,none:0,manual:0,unresolved:0,conflict:0}
+    for(const row of rows){if(row.status==='manual-locked')counts.manual++;else if(row.status in counts)counts[row.status]++;else counts.unresolved++}
+    const value={workflowVersion:VERSION,assetRevision:c.source.assetRevision,geometryRevision:c.model.geometryRevision,ruleRevision:c.state.revision,markerRevision:c.markerRevision,corpusRevision:c.corpusRevision,state,round,reason,total:rows.length,completed:rows.filter(r=>solved.has(r.status)).length,counts,rows,updatedAt:Date.now()}
+    await this.manager.write(this.key(item),value)
+    const running=this.running.get(item.id);if(running)running.status={state,total:value.total,completed:value.completed}
+    return value
+  }
+  rows(c,evaluation,none=new Map()){
+    const byKey=new Map(evaluation.rows.map(r=>[r.unitId+':'+r.kind,r])),edges=new Map(c.corpus.edges.map(e=>[e.unitId+':'+e.kind,e]))
+    return c.model.units.flatMap(unit=>['intro','outro'].map(kind=>{
+      const found=byKey.get(unit.id+':'+kind),edge=edges.get(unit.id+':'+kind),locked=c.manual?.chapterEdits?.[unit.chapterId]===unit.version
+      const row={key:edge?.key||hash([unit.id,kind]),unitId:unit.id,chapterId:unit.chapterId,kind,status:locked?'manual-locked':found?.status==='matched'?'present':found?.status==='conflict'?'conflict':'unresolved',reason:found?.reason||(!edge?'transcript-not-ready':'no-safe-rule-hit'),ruleAttempts:found?.ruleAttempts||[],match:found?.match||null}
+      if(locked && found?.status==='manual-protected')row.reason='manual-rule-conflict'
+      if(!locked && row.status!=='present' && none.get(row.key)?.stamp===stamp(c)){row.status='none';row.reason=none.get(row.key).reason;row.evidence=none.get(row.key).evidence}
+      return row
+    }))
+  }
+  async commitHits(item,c,evaluated){
+    if(stamp(await this.manager.albumRules.context(item))!==stamp(c))throw failure('Versions changed')
+    const rules=this.manager.albumRules
+    await this.manager.transact(rules.key(item),latest=>{
+      if(latest?.revision && latest.revision!==c.state.revision && latest.assetRevision===c.source.assetRevision && latest.geometryRevision===c.model.geometryRevision)throw failure('Rules changed')
+      return {...c.state,hits:evaluated.hits}
+    })
+  }
+  payload(item,c,row,round){
+    const edge=c.corpus.edges.find(e=>e.key===row.key)
+    const data={version:1,workflowVersion:VERSION,albumId:item.id,assetRevision:c.source.assetRevision,geometryRevision:c.model.geometryRevision,ruleRevision:c.state.revision,markerRevision:c.markerRevision,corpusRevision:c.corpusRevision,
+      rules:c.state.rules.map(publicRule),references:c.corpus.references.map(({id,kind,text,duration})=>({id,kind,text,duration})),negativeExamples:c.corpus.negativeTexts||[],target:{key:row.key,unitId:row.unitId,kind:row.kind,reason:row.reason,failedRules:row.ruleAttempts,full:edge?.full?{id:edge.full.id,annotationInput:annotationInput(edge.full,row.kind)}:null,confirmation:edge?.confirmation?{id:edge.confirmation.id,annotationInput:annotationInput(edge.confirmation,row.kind)}:null}}
+    // Round number is deliberately outside cache identity: an unchanged input
+    // must reuse its result and stop on no progress rather than bill again.
+    return {...data,inputId:hash(data)}
+  }
+  async seed(item,c){
+    if(c.state.rules.length || !c.corpus.references.length)return false
+    const drafts=[]
+    for(const ref of c.corpus.references){if(drafts.length>=20)break;try{
+      const draft={name:ref.kind+' complete sample',kind:ref.kind,expression:ref.text,mode:'pinyin',referenceIds:[ref.id]},rule=Matcher.compile(draft,item.id,c.corpus.references)
+      if(!drafts.some(d=>d.expression===draft.expression&&d.kind===draft.kind) && this.manager.albumRules.evaluate([rule],c).counts.matched)drafts.push(draft)
+    }catch{}}
+    if(!drafts.length)return false
+    const preview=await this.manager.albumRules.preview(item,{expectedRevision:c.state.revision,rules:drafts})
+    await this.manager.albumRules.apply(item,{previewId:preview.previewId});return true
+  }
+  async saveEdge(item,c,edge){
+    if(stamp(await this.manager.albumRules.context(item))!==stamp(c))throw failure('Evidence changed')
+    await this.manager.write('album-rule-corpus-'+hash(item.id),{...c.corpus,assetRevision:c.source.assetRevision,geometryRevision:c.model.geometryRevision,edges:[...c.corpus.edges.filter(e=>e.unitId!==edge.unitId||e.kind!==edge.kind),edge]})
+  }
+  validateNone(edge,unit,kind,full,confirmation){
+    if(full.classification!=='body'||confirmation.classification!=='body'||[full,confirmation].some(a=>['context','transition','segment'].some(q=>a.quality[q]!=='adequate')))return false
+    const a=edge.full,b=edge.confirmation
+    if(!Matcher.validTranscript(a,unit)||!Matcher.validTranscript(b,unit)||!a.alignmentComplete||!b.alignmentComplete||a.id===b.id||a.modelId!==b.modelId||!a.words.length||!b.words.length||Matcher.normalize(a.words.map(w=>w.text).join('')).length<12)return false
+    return kind==='intro'?Math.abs(a.start-unit.start)<=.02&&Math.abs(a.start-b.start)<=.02&&a.end-b.end>=.5:Math.abs(a.end-unit.end)<=.25&&Math.abs(a.end-b.end)<=.02&&b.start-a.start>=.5
+  }
+  async actions(item,user,c,row,payload,answer,none){
+    if(answer?.version!==1||answer.inputId!==payload.inputId||!Array.isArray(answer.actions)||answer.actions.length>8)throw Error('Invalid workflow response')
+    if(stamp(await this.manager.albumRules.context(item))!==stamp(c))return {changed:false,stale:true}
+    let drafts=c.state.rules.map(publicRule),changed=false,reason='no-progress',newReference=null,resolution=null
+    const edge=c.corpus.edges.find(e=>e.key===row.key),unit=c.model.units.find(u=>u.id===row.unitId)
+    for(const action of answer.actions){
+      if(action.type==='upsert-rule'){
+        const identity=Matcher.compile(action.rule,item.id,c.corpus.references),active=c.state.rules.find(r=>r.id===identity.id)
+        const prior=drafts.find(r=>r.id===identity.id),compiled=Matcher.compile({...action.rule,name:active?.name||action.rule.name},item.id,c.corpus.references,active)
+        if(Matcher.negativeHit(compiled,c.corpus.negativeTexts)||!this.manager.albumRules.evaluate([compiled],c).counts.matched)throw Error('No safe independently confirmed rule hit')
+        drafts=drafts.filter(r=>r.id!==compiled.id);drafts.push(publicRule(compiled));changed=changed||hash(prior||null)!==hash(publicRule(compiled))
+      }else if(action.type==='remove-rule'){
+        const length=drafts.length;drafts=drafts.filter(r=>r.id!==action.ruleId);changed=changed||length!==drafts.length
+      }else if(action.type==='annotate' && action.key===row.key && edge){
+        const a=Edge.validate(annotationInput(edge.full,row.kind),action.full),b=Edge.validate(annotationInput(edge.confirmation,row.kind),action.confirmation)
+        if(this.validateNone(edge,unit,row.kind,a,b)){
+          none.set(row.key,{stamp:stamp(c),reason:a.reason,evidence:{inputId:payload.inputId,fullTranscriptId:edge.full.id,confirmationTranscriptId:edge.confirmation.id,ruleRevision:c.state.revision,explicitAbsence:true}});reason='explicit-none';continue
+        }
+        const decision=Decision.decide({transcript:edge.full,annotation:a,judgeIdentity:payload.inputId},{transcript:edge.confirmation,annotation:b,judgeIdentity:payload.inputId},row.kind)
+        if(!decision.ok){reason=decision.reason;continue}
+        const words=edge.full.words.slice(a.firstWord,a.lastWord+1),text=words.map(w=>w.text).join('')
+        newReference={id:'ref-'+hash([item.id,edge.full.id,a.firstWord,a.lastWord]).slice(0,24),albumId:item.id,kind:row.kind,text,duration:decision.end-decision.start,unitId:unit.id,transcriptId:edge.full.id,approved:true,evidence:{...decision,inputId:payload.inputId,approval:'independent-workflow-annotation'}}
+        const existingReference=c.corpus.references.find(r=>r.id===newReference.id)
+        if(existingReference && existingReference.text===newReference.text && existingReference.duration===newReference.duration)newReference=existingReference
+        const next={...c,corpus:{...c.corpus,references:[...c.corpus.references.filter(r=>r.id!==newReference.id),newReference]}}
+        const fits=result=>result.ok&&Math.max(Math.abs(result.anchor.start-decision.start),Math.abs(result.anchor.end-decision.end))<=.180001
+        const compatible=c.state.rules.filter(r=>r.kind===row.kind&&!Matcher.negativeHit(r,next.corpus.negativeTexts)).find(r=>fits(Matcher.match({...r,references:[...r.references,newReference]},edge.full,edge.confirmation,unit,{nonBodyRanges:edge.nonBodyRanges})))
+        const identity=compatible||Matcher.compile({name:row.kind+' learned block',kind:row.kind,expression:text,mode:'pinyin',referenceIds:[newReference.id]},item.id,next.corpus.references)
+        const prior=c.state.rules.find(r=>r.id===identity.id)
+        const compiled=compatible||Matcher.compile({...publicRule(identity),name:prior?.name||identity.name},item.id,next.corpus.references,prior)
+        if(Matcher.negativeHit(compiled,next.corpus.negativeTexts)||!fits(Matcher.match({...compiled,references:[...compiled.references,newReference]},edge.full,edge.confirmation,unit,{nonBodyRanges:edge.nonBodyRanges}))){newReference=null;reason='annotation-rule-safety-veto';continue}
+        const previousRow=this.manager.albumRules.evaluate(c.state.rules,c).rows.find(r=>r.key===row.key)
+        const previousMatch=compatible?Matcher.match(compatible,edge.full,edge.confirmation,unit,{nonBodyRanges:edge.nonBodyRanges}):null
+        const audit={ruleId:compatible?.id||null,ruleVersion:compatible?.version||null,previousStatus:previousRow?.status||'uncovered',previousReason:previousMatch?.reason||null,previousCandidateBlocks:previousMatch?.candidateBlockReasons||[],classification:!compatible?'new-rule-required':previousRow?.status==='matched'?'already-rule-matched':previousRow?.status==='conflict'?'existing-rule-conflict':previousMatch?.ok?'unexpected-rule-reuse-miss':'existing-rule-safety-blocked',newEvidence:compatible&&!previousMatch?.ok?['independent-model-transition-review','chapter-scoped-approved-reference']:previousRow?.status==='conflict'?['independent-model-conflict-resolution']:[]}
+        if(audit.classification==='unexpected-rule-reuse-miss'){newReference=null;reason='rule-reuse-gap-needs-local-fix';continue}
+        resolution={id:hash([unit.version,edge.full.id,edge.confirmation.id,compiled.id,compiled.version,a.firstWord,a.lastWord,b.firstWord,b.lastWord]),ruleId:compiled.id,ruleVersion:compiled.version,referenceId:newReference.id,unitVersion:unit.version,fullTranscriptId:edge.full.id,confirmationTranscriptId:edge.confirmation.id,fullAnnotation:a,confirmationAnnotation:b,judgeIdentity:payload.inputId,ruleReuseAudit:audit}
+        drafts=drafts.filter(r=>r.id!==compiled.id);drafts.push(publicRule(compiled));changed=changed||hash(prior?publicRule(prior):null)!==hash(publicRule(compiled))
+        if(existingReference===newReference)newReference=null
+      }else if(['upgrade-asr','extend-window'].includes(action.type) && action.key===row.key){
+        if(action.type==='extend-window' && (!Number.isFinite(action.seconds)||action.seconds<=0||action.seconds>180||action.seconds<=edge?.full?.duration)){reason='invalid-or-unchanged-window';continue}
+        const replacement=await this.adapter.transcribe(item,unit,c.source,row.kind,edge,action)
+        if(!replacement){reason='transcription-unavailable-or-limit';continue}
+        await this.saveEdge(item,c,replacement);return {changed:hash(replacement)!==hash(edge||null),reason:'transcription-updated'}
+      }else if(action.type==='unresolved'&&action.key===row.key){reason=typeof action.reason==='string'?action.reason.slice(0,1000):reason}
+      else throw Error('Unsupported workflow action')
+    }
+    if(changed||resolution){
+      if(drafts.length>20)throw Error('Too many album rules')
+      if(newReference){if(stamp(await this.manager.albumRules.context(item))!==stamp(c))return {changed:false,stale:true};await this.manager.write('album-rule-corpus-'+hash(item.id),{...c.corpus,assetRevision:c.source.assetRevision,geometryRevision:c.model.geometryRevision,references:[...c.corpus.references.filter(r=>r.id!==newReference.id),newReference]})}
+      const current=await this.manager.albumRules.context(item)
+      if(current.state.revision!==c.state.revision || current.markerRevision!==c.markerRevision || current.source.assetRevision!==c.source.assetRevision || current.model.geometryRevision!==c.model.geometryRevision)throw failure('Versions changed')
+      if(changed){const preview=await this.manager.albumRules.preview(item,{expectedRevision:current.state.revision,rules:drafts});await this.manager.albumRules.apply(item,{previewId:preview.previewId});reason='rule-version-updated'}
+      if(resolution){
+        const latest=await this.manager.albumRules.context(item),rulesSignature=hash(latest.state.rules.map(publicRule)),active=latest.state.rules.find(r=>r.id===resolution.ruleId&&r.version===resolution.ruleVersion)
+        if(active && (edge.modelResolution?.id!==resolution.id || edge.modelResolution?.rulesSignature!==rulesSignature)){
+          await this.saveEdge(item,latest,{...edge,modelResolution:{...resolution,rulesSignature}});return {changed:true,ruleChanged:changed,annotationChanged:true,reason:'independent-annotation-confirmed'}
+        }
+      }
+    }
+    return {changed,ruleChanged:changed,annotationChanged:false,reason}
+  }
+  async run(item,user){
+    let c=await this.manager.albumRules.context(item),prior=await this.status(item,c.source,c.model)
+    const none=new Map((prior?.rows||[]).filter(r=>r.status==='none').map(r=>[r.key,{stamp:hash([c.source.assetRevision,c.model.geometryRevision,prior.ruleRevision,prior.corpusRevision,prior.markerRevision]),reason:r.reason,evidence:r.evidence}]))
+    const roundLimit=this.maxRounds||Math.min(20000,c.model.units.length*8+64)
+    const attempted=new Set(),reasons=new Map(),seenSemanticStates=new Set();let evaluated=null,evaluatedStamp=null;await this.seed(item,c)
+    for(let round=0;round<roundLimit&&!this.manager.closed;round++){
+      c=await this.manager.albumRules.context(item)
+      let cycle=false
+      if(evaluatedStamp!==stamp(c)){const semantic=semanticState(c);cycle=seenSemanticStates.has(semantic);seenSemanticStates.add(semantic);evaluated=this.manager.albumRules.evaluate(c.state.rules,c);await this.commitHits(item,c,evaluated);evaluatedStamp=stamp(c)} // Replaces old hits, including withdrawals.
+      const rows=this.rows(c,evaluated,none)
+      for(const row of rows)if(row.status==='unresolved'&&reasons.has(row.key))row.reason=reasons.get(row.key)
+      if(!rows.length)return this.persist(item,c,rows,'partial',round,'no-reliable-chapters')
+      if(rows.every(r=>solved.has(r.status)))return this.persist(item,c,rows,'complete',round)
+      if(cycle)return this.persist(item,c,rows,'partial',round,'rule-semantic-cycle-resumable')
+      await this.persist(item,c,rows,'running',round)
+      const row=rows.find(r=>!solved.has(r.status)&&!attempted.has(hash([stamp(c),r.key])))
+      if(!row)return this.persist(item,c,rows,'partial',round,'no-progress-resumable')
+      const edge=c.corpus.edges.find(e=>e.key===row.key),unit=c.model.units.find(u=>u.id===row.unitId),payload=this.payload(item,c,row,round)
+      const attemptKey=hash([stamp(c),row.key]);attempted.add(attemptKey)
+      if(!edge?.full||!Matcher.validTranscript(edge.full,unit)||!edge?.confirmation){
+        await this.persist(item,c,rows.map(r=>r.key===row.key?{...r,status:'transcribing'}:r),'running',round)
+        let replacement=null;try{replacement=await this.adapter.transcribe(item,unit,c.source,row.kind,edge)}catch{reasons.set(row.key,'transcription-unavailable-or-budget')}
+        if(replacement && hash(replacement)!==hash(edge||null)){await this.saveEdge(item,c,replacement);continue}
+        reasons.set(row.key,'missing-aligned-independent-evidence');continue
+      }
+      await this.persist(item,c,rows.map(r=>r.key===row.key?{...r,status:'model-needed'}:r),'running',round)
+      let answer;try{answer=await this.adapter.decide(payload)}catch{reasons.set(row.key,'model-unavailable-or-invalid-response');continue}
+      if(!answer){reasons.set(row.key,'model-cache-or-connection-unavailable');continue}
+      try{const result=await this.actions(item,user,c,row,payload,answer,none);if(result.stale){attempted.delete(attemptKey);continue}reasons.set(row.key,result.reason)}catch(error){if(error.status===409)continue;reasons.set(row.key,'action-rejected:'+error.message.slice(0,120))}
+    }
+    c=await this.manager.albumRules.context(item);evaluated=this.manager.albumRules.evaluate(c.state.rules,c);await this.commitHits(item,c,evaluated)
+    const rows=this.rows(c,evaluated,none).map(r=>r.status==='unresolved'&&reasons.has(r.key)?{...r,reason:reasons.get(r.key)}:r)
+    return this.persist(item,c,rows,'partial',roundLimit,'local-iteration-limit-resumable')
+  }
+}
+module.exports={BookRecognitionWorkflow,VERSION,stamp}

@@ -1,0 +1,128 @@
+const assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),Path=require('node:path')
+const {BoundaryManager}=require('../../../server/boundaries/BoundaryManager')
+const Review=require('../../../server/boundaries/ChapterReview'),{hash}=require('../../../server/boundaries/contract')
+const {BookRecognitionWorkflow}=require('../../../server/boundaries/BookRecognitionWorkflow')
+const {BookRecognitionAdapter}=require('../../../server/boundaries/BookRecognitionAdapter')
+const opening='欢迎收听精彩有声小说由大斌为您播讲'
+const alternate='欢迎收听精彩有声故事由方片为您演播'
+const word=(text,start)=>[...text].map((text,i)=>({text,start:start+i*.1,end:start+(i+1)*.1}))
+describe('One-click book recognition, versioned rules and resumable edge states',()=>{
+ let manager,directory,item,source,model,calls,adapter,corpus
+ const user={id:'editor',canUpdate:true}
+ beforeEach(async()=>{
+  directory=await fs.mkdtemp(Path.join(os.tmpdir(),'abs-book-workflow-'));manager=new BoundaryManager(directory,{bookRecognition:{cacheOnly:true}});source={assetRevision:'source',duration:300};manager.sourceEnvelope=async()=>source
+  item={id:'book',mediaType:'book',media:{chapters:Array.from({length:3},(_,i)=>({id:i,title:'Chapter '+i,start:i*100,end:(i+1)*100}))},getTrackList:()=>[{ino:'file',startOffset:0,duration:300}]};model=Review.chapters(item);calls=[]
+  corpus={assetRevision:'source',geometryRevision:model.geometryRevision,references:[],negativeTexts:[],edges:[]}
+  for(const [i,u] of model.units.entries())for(const kind of ['intro','outro']){
+   const start=kind==='intro'?u.start:u.end-60,end=start+60,words=kind==='intro'?[...word(i===2?alternate:opening,1),...word('故事正文正式开始人物继续说话',5)]:word('故事正文仍在继续没有节目告别人物说话',1)
+   const full={id:i+'-'+kind+'-full',unitId:u.id,kind,realInference:true,alignmentValid:true,alignmentComplete:true,modelId:'small',start,end,duration:60,words}
+   const offset=kind==='intro'?0:1,confirmation={...full,id:i+'-'+kind+'-confirm',start:start+offset,end:kind==='intro'?end-5:end,duration:kind==='intro'?55:59,words:words.map(w=>({...w,start:w.start-offset,end:w.end-offset}))}
+   corpus.edges.push({key:i+'-'+kind,unitId:u.id,kind,full,confirmation,nonBodyRanges:[]})
+  }
+  await manager.write('album-rule-corpus-'+hash(item.id),corpus);await manager.write(manager.key(item.id),{version:1,enabled:true,state:'ready',origin:'manual',...source,segments:[]})
+  adapter={decide:async input=>{calls.push(input);return null},transcribe:async()=>null};manager.bookRecognition=new BookRecognitionWorkflow(manager,{adapter})
+ })
+ afterEach(async()=>{manager.close();await fs.rm(directory,{recursive:true,force:true})})
+ const annotation=(input,classification,first=null,last=null)=>({version:1,inputId:input.inputId,classification,firstWord:first,lastWord:last,quality:{context:'adequate',transition:'adequate',segment:'adequate'},issues:[],reason:'Complete synthetic evidence'})
+ const answer=(input,classification)=>({version:1,inputId:input.inputId,actions:[{type:'annotate',key:input.target.key,full:annotation(input.target.full.annotationInput,classification,classification==='body'?null:0,classification==='body'?null:(classification==='intro'?opening.length-1:0)),confirmation:annotation(input.target.confirmation.annotationInput,classification,classification==='body'?null:0,classification==='body'?null:(classification==='intro'?opening.length-1:0))}]})
+ async function run(){await manager.bookRecognition.start(item,user);await manager.bookRecognition.wait(item);return manager.bookRecognition.status(item,source,model)}
+ it('learns a complete representative once, scans all chapters locally, and explicitly resolves body without calling a model per matching track',async()=>{
+  adapter.decide=async input=>{calls.push(input);if(input.target.kind==='outro')return answer(input,'body');if(input.target.key==='2-intro')return {version:1,inputId:input.inputId,actions:[{type:'annotate',key:input.target.key,full:annotation(input.target.full.annotationInput,'intro',0,alternate.length-1),confirmation:annotation(input.target.confirmation.annotationInput,'intro',0,alternate.length-1)}]};return answer(input,'intro')}
+  const result=await run();assert.equal(result.state,'complete');assert.equal(result.completed,6);assert.deepEqual(result.counts,{present:3,none:3,manual:0,unresolved:0,conflict:0})
+  assert.equal(calls.filter(c=>c.target.key==='1-intro').length,0);assert.ok(calls.find(c=>c.target.key==='2-intro').rules.length>=1)
+  const saved=await manager.albumRules.context(item);assert.equal(saved.state.hits.length,3);assert.ok(saved.state.hits.every(h=>h.ruleVersion===1&&h.evidence.independentConfirmed))
+  const before=calls.length;await run();assert.equal(calls.length,before,'resolved cache must not repeat model work')
+  const manifest=await Review.snapshot(manager,item,await manager.read(manager.key(item.id)));assert.equal(manifest.logicalChapters[0].edgeStates.outro.status,'none')
+ })
+ it('leaves empty ASR, missing independent evidence and unconfigured model unresolved, never absent',async()=>{
+  corpus.edges[0].full.words=[];corpus.edges[1].confirmation=null;await manager.write('album-rule-corpus-'+hash(item.id),corpus)
+  const result=await run();assert.equal(result.state,'partial');assert.equal(result.counts.none,0);assert.equal(result.completed,0);assert.ok(result.rows.every(r=>r.status==='unresolved'));assert.ok(result.rows.some(r=>r.reason==='missing-aligned-independent-evidence'))
+ })
+ it('coalesces concurrent book starts and rejects a stale in-flight model response after a manual edit',async()=>{
+  let release,ready;const gate=new Promise(r=>release=r),entered=new Promise(r=>ready=r)
+  adapter.decide=async input=>{calls.push(input);if(calls.length===1){ready();await gate;return answer(input,'intro')}return null}
+  await manager.bookRecognition.start(item,user);await entered;await manager.bookRecognition.start(item,user);assert.equal(calls.length,1)
+  const view=await Review.snapshot(manager,item,await manager.read(manager.key(item.id))),ch=view.logicalChapters[0]
+  await Review.put(manager,item,{chapterId:ch.id,chapterVersion:ch.version,assetRevision:'source',expectedChapterRevision:ch.chapterRevision,intro:[],outro:[]});release();await manager.bookRecognition.wait(item)
+  const result=await manager.bookRecognition.status(item,source,model);assert.equal(result.rows.find(r=>r.key==='0-intro').status,'manual-locked');assert.equal((await manager.albumRules.context(item)).state.rules.length,0)
+ })
+ it('withdraws old copied rule segments after removal and preserves manual lock conflicts',async()=>{
+  corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus)
+  await run();const state=await manager.albumRules.get(item);assert.ok(state.rules.length)
+  const overlay=await manager.albumRules.overlay(item,{...source,enabled:true,segments:[]});assert.equal(overlay.segments.length,2)
+  const p=await manager.albumRules.preview(item,{expectedRevision:state.revision,rules:[]});await manager.albumRules.apply(item,{previewId:p.previewId})
+  const withdrawn=await manager.albumRules.overlay(item,overlay);assert.equal(withdrawn.segments.length,0)
+  const changedStatus=await manager.bookRecognition.status(item,source,model);assert.equal(changedStatus.state,'partial');assert.equal(changedStatus.counts.present,0);assert.equal(changedStatus.reason,'versions-changed-resumable')
+ })
+ it('rechecks every prior rule hit after an in-loop modification, and includes the complete versioned rules in subsequent representative inputs',async()=>{
+  corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true},{id:'alternate-ref',albumId:item.id,unitId:model.units[2].id,kind:'intro',text:alternate,duration:alternate.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus)
+  const initial=await manager.albumRules.get(item),p=await manager.albumRules.preview(item,{expectedRevision:initial.revision,rules:[{name:'Opening',kind:'intro',expression:opening,mode:'pinyin',referenceIds:['ref']}]});await manager.albumRules.apply(item,{previewId:p.previewId})
+  let changed=false
+  adapter.decide=async input=>{calls.push(input);if(!changed){changed=true;return {version:1,inputId:input.inputId,actions:[{type:'upsert-rule',rule:{...input.rules[0],expression:alternate,referenceIds:['alternate-ref']}}]}}return null}
+  const result=await run(),state=await manager.albumRules.context(item);assert.equal(state.state.rules[0].version,2);assert.equal(state.state.hits.length,1);assert.equal(state.state.hits[0].unitId,model.units[2].id);assert.equal(result.rows.find(r=>r.key==='0-intro').status,'unresolved');assert.ok(calls.slice(1).every(c=>c.rules[0].version===2))
+ })
+ it('does not rewrite an existing rule when the model repeats it without an ID or with a cosmetic new name',async()=>{
+  corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus);await run()
+  const before=await manager.albumRules.context(item),status=await manager.bookRecognition.status(item,source,model),row=status.rows.find(r=>r.key==='0-outro'),payload=manager.bookRecognition.payload(item,before,row,0)
+  const r=before.state.rules[0],result=await manager.bookRecognition.actions(item,user,before,row,payload,{version:1,inputId:payload.inputId,actions:[{type:'upsert-rule',rule:{name:'Cosmetic paraphrase',kind:r.kind,expression:r.expression,mode:r.mode,referenceIds:r.referenceIds}}]},new Map())
+  assert.equal(result.changed,false);assert.equal((await manager.albumRules.context(item)).state.revision,before.state.revision)
+ })
+ it('distinguishes text matching from a cold-open context veto, and records the actual new evidence without changing the rule',async()=>{
+  const cold='人物先说话',edge=corpus.edges.find(e=>e.key==='1-intro');edge.full.words.unshift(...word(cold,0));edge.confirmation.words.unshift(...word(cold,0))
+  corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus)
+  let priorProof
+  adapter.decide=async input=>{calls.push(input);if(input.target.key!=='1-intro')return null;priorProof=input.target.failedRules;return {version:1,inputId:input.inputId,actions:[{type:'annotate',key:input.target.key,full:annotation(input.target.full.annotationInput,'intro',cold.length,cold.length+opening.length-1),confirmation:annotation(input.target.confirmation.annotationInput,'intro',cold.length,cold.length+opening.length-1)}]}}
+  const result=await run(),state=await manager.albumRules.context(item),hit=state.state.hits.find(h=>h.unitId===model.units[1].id)
+  assert.equal(priorProof[0].textMatched,true);assert.ok(priorProof[0].candidateBlockReasons.includes('opening-after-body-needs-chapter-context-proof'));assert.equal(state.state.rules.length,1);assert.equal(state.state.rules[0].version,1);assert.equal(hit.start,101);assert.equal(hit.evidence.modelResolution.ruleReuseAudit.classification,'existing-rule-safety-blocked');assert.equal(result.rows.find(r=>r.key==='1-intro').status,'present');assert.equal(calls.filter(c=>c.target.key==='0-intro').length,0)
+ })
+ it('reports a genuine reuse-chain miss instead of disguising it as model progress, then matches all chapters locally after the chain is restored',async()=>{
+  corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus);await run()
+  const c=await manager.albumRules.context(item),realEvaluate=manager.albumRules.evaluate.bind(manager.albumRules),row=(await manager.bookRecognition.status(item,source,model)).rows.find(r=>r.key==='1-intro'),payload=manager.bookRecognition.payload(item,c,row,0)
+  manager.albumRules.evaluate=(...args)=>{const result=realEvaluate(...args);result.rows=result.rows.map(r=>r.key===row.key?{...r,status:'uncovered'}:r);return result}
+  const failed=await manager.bookRecognition.actions(item,user,c,row,payload,answer(payload,'intro'),new Map());assert.equal(failed.changed,false);assert.equal(failed.reason,'rule-reuse-gap-needs-local-fix');assert.equal((await manager.albumRules.context(item)).state.revision,c.state.revision)
+  manager.albumRules.evaluate=realEvaluate;calls=[];await run();assert.equal(calls.filter(input=>['0-intro','1-intro'].includes(input.target.key)).length,0);assert.equal((await manager.bookRecognition.status(item,source,model)).counts.present,2)
+ })
+ it('requests small ASR before model analysis, upgrades only after a quality action, and keeps the resulting evidence cached',async()=>{
+  const edge=corpus.edges[0];corpus.edges=corpus.edges.filter(e=>e.key!==edge.key);await manager.write('album-rule-corpus-'+hash(item.id),corpus)
+  const work=[];adapter.transcribe=async(_item,_unit,_source,_kind,prior,action={})=>{work.push(action.type||'small');return action.type==='upgrade-asr'?{...edge,stage:'better',full:{...edge.full,id:'better-full',modelId:'better'},confirmation:{...edge.confirmation,id:'better-confirm',modelId:'better'}}:edge}
+  adapter.decide=async input=>{calls.push(input);return input.target.key==='0-intro'&&input.target.full.id!=='better-full'?{version:1,inputId:input.inputId,actions:[{type:'upgrade-asr',key:input.target.key}]}:input.target.key==='0-intro'?answer(input,'intro'):null}
+  await run();assert.deepEqual(work,['small','upgrade-asr']);assert.equal((await manager.albumRules.context(item)).corpus.edges.find(e=>e.key==='0-intro').full.id,'better-full');await run();assert.deepEqual(work,['small','upgrade-asr'])
+ })
+ it('retains an editor-approved non-body expansion across a one-click regression pass',async()=>{
+  corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus)
+  const state=await manager.albumRules.get(item),p=await manager.albumRules.preview(item,{expectedRevision:state.revision,rules:[{name:'Opening',kind:'intro',expression:opening,mode:'pinyin',referenceIds:['ref']}],nonBodyApprovals:['0-intro']},user)
+  await manager.albumRules.apply(item,{previewId:p.previewId});await run();const hit=(await manager.albumRules.context(item)).state.hits.find(h=>h.unitId===model.units[0].id);assert.equal(hit.start,0);assert.equal(hit.end,5);assert.equal(hit.evidence.humanNonBodyReview.reviewerId,'editor')
+ })
+ it('rejects hallucinated IDs, code expressions and poor-quality explicit absence',async()=>{
+  adapter.decide=async input=>{calls.push(input);const result=answer(input,'body');result.actions[0].full.quality.segment='low';return result}
+  const result=await run();assert.equal(result.counts.none,0);assert.equal(result.state,'partial')
+  const c=await manager.albumRules.context(item),row=result.rows[0],input=manager.bookRecognition.payload(item,c,row,0)
+  await assert.rejects(manager.bookRecognition.actions(item,user,c,row,input,{version:1,inputId:'invented',actions:[]},new Map()))
+ })
+ it('treats an identical learned annotation as no progress instead of endlessly rewriting rule/reference versions',async()=>{
+  adapter.decide=async input=>input.target.key==='0-intro'?answer(input,'intro'):null
+  const result=await run(),before=await manager.albumRules.context(item),row=result.rows.find(r=>r.key==='0-intro'),payload=manager.bookRecognition.payload(item,before,row,0)
+  const repeated=await manager.bookRecognition.actions(item,user,before,row,payload,answer(payload,'intro'),new Map()),after=await manager.albumRules.context(item)
+  assert.equal(repeated.changed,false);assert.equal(repeated.reason,'no-progress');assert.equal(after.state.revision,before.state.revision);assert.equal(after.corpusRevision,before.corpusRevision);assert.deepEqual(after.state.rules.map(r=>r.version),before.state.rules.map(r=>r.version))
+ })
+ it('vetoes overlapping intro and outro even when each independently meets its edge safety checks',async()=>{
+  const u=model.units[0],closing='感谢您的收听我们下期再见更多精彩敬请期待';u.end=30
+  const full={...corpus.edges[0].full,start:0,end:30,duration:30,words:[...word(opening,9),...word('正文故事继续',13)]},confirm={...full,id:'intro-short',end:25,duration:25}
+  const tail={...full,id:'outro-full',kind:'outro',words:[...word('正文故事继续',9),...word(closing,10.5)]},tailConfirm={...tail,id:'outro-short',start:.5,duration:29.5,words:tail.words.map(w=>({...w,start:w.start-.5,end:w.end-.5}))}
+  const refs=[{id:'i',albumId:item.id,unitId:u.id,kind:'intro',text:opening,duration:opening.length*.1,approved:true},{id:'o',albumId:item.id,unitId:u.id,kind:'outro',text:closing,duration:closing.length*.1,approved:true}],M=require('../../../server/boundaries/AlbumRuleMatcher')
+  const rules=refs.map(r=>M.compile({name:r.kind,kind:r.kind,expression:r.text,mode:'pinyin',referenceIds:[r.id]},item.id,refs)),c={...(await manager.albumRules.context(item)),model:{units:[u]},corpus:{references:refs,negativeTexts:[],edges:[{key:'i',unitId:u.id,kind:'intro',full,confirmation:confirm},{key:'o',unitId:u.id,kind:'outro',full:tail,confirmation:tailConfirm}]}}
+  assert.equal(manager.albumRules.evaluate([rules[0]],c).counts.matched,1);assert.equal(manager.albumRules.evaluate([rules[1]],c).counts.matched,1);const result=manager.albumRules.evaluate(rules,c);assert.equal(result.hits.length,0);assert.equal(result.counts.conflicts,2)
+ })
+ it('keeps hard-stop work resumable and invalidates all states on a changed source',async()=>{
+  manager.bookRecognition.maxRounds=1;const result=await run();assert.equal(result.state,'partial');assert.equal(result.reason,'local-iteration-limit-resumable');source.assetRevision='new-source';assert.equal(await manager.bookRecognition.status(item,source,model),null)
+ })
+ it('stops a repeated phonetic rule state as a cycle rather than counting a new rule ID as meaningful progress',async()=>{
+  corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus)
+  adapter.decide=async input=>{calls.push(input);return {version:1,inputId:input.inputId,actions:[{type:'upsert-rule',rule:{name:'Repeated phonetic equivalent',kind:'intro',expression:opening.replace('大斌','大彬'),mode:'pinyin',referenceIds:['ref']}}]}}
+  const result=await run();assert.equal(result.state,'partial');assert.equal(result.reason,'rule-semantic-cycle-resumable');assert.equal(calls.length,1);assert.equal(result.counts.present,2)
+ })
+ it('cacheOnly has no connection resolution, local ASR or outbound side effects and reuses exact imported decisions',async()=>{
+  manager.intelligence.context=()=>{throw Error('Network-capable connection must not be resolved')};const a=new BookRecognitionAdapter(manager,{cacheOnly:true}),input={version:1,inputId:'exact-input'}
+  assert.equal(await a.decide(input),null);assert.equal(await a.transcribe(),null);const cached={version:1,inputId:input.inputId,actions:[]};await manager.write('book-rule-decision-'+hash(input),{inputId:input.inputId,answer:cached});assert.deepEqual(await a.decide(input),cached)
+ })
+})

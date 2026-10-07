@@ -1,9 +1,10 @@
 <template>
   <div class="album-rules mb-4">
-    <div class="flex gap-2 flex-wrap items-center"><ui-btn small :disabled="busy || disabled || proposing" @click="propose">{{ $strings.BoundaryRuleLearn }}</ui-btn><ui-btn v-if="state && state.canUndo" small :disabled="busy || disabled || proposing" @click="undo">{{ $strings.BoundaryRuleUndo }}</ui-btn><span v-if="busy || proposing" class="text-sm" role="status">{{ $strings.BoundaryRuleWorking }}</span></div>
+    <div class="flex gap-2 flex-wrap items-center"><ui-btn v-if="state && state.canUndo" small :disabled="busy || disabled || proposing" @click="undo">{{ $strings.BoundaryRuleUndo }}</ui-btn><span v-if="busy || proposing" class="text-sm" role="status">{{ $strings.BoundaryRuleWorking }}</span></div>
     <p class="text-xs text-gray-400 my-2">{{ $strings.BoundaryRuleHelp }}</p>
     <p v-if="error" role="alert" class="text-sm text-red-400 my-2">{{ error }}</p>
     <details v-if="state" :open="rules.length > 0" class="rule-editor"><summary class="text-sm cursor-pointer">{{ $strings.BoundaryRuleAlbum }} · {{ rules.length }}</summary>
+      <ui-btn small :disabled="busy || disabled || proposing" @click="propose">{{ $strings.BoundaryRuleLearn }}</ui-btn>
       <div v-for="(rule,index) in rules" :key="rule.id || index" class="rule-row py-3 border-b border-gray-600">
         <div class="flex gap-2 items-center flex-wrap"><label class="text-xs">{{ $strings.BoundaryRuleName }}<input v-model="rule.name" maxlength="100" :disabled="busy || disabled || proposing" @input="invalidate" /></label><select v-model="rule.mode" :disabled="busy || disabled || proposing" :aria-label="$strings.BoundaryRuleMode" @change="invalidate"><option value="pinyin">{{ $strings.BoundaryRulePinyin }}</option><option value="text">{{ $strings.BoundaryRuleText }}</option></select><span class="text-sm">{{ $strings[rule.kind === 'intro' ? 'BoundaryIntro' : 'BoundaryOutro'] }}</span><ui-btn small :disabled="busy || disabled || proposing" @click="remove(index)">{{ $strings.ButtonRemove }}</ui-btn></div>
         <label class="block text-xs mt-2">{{ $strings.BoundaryRuleExpression }}<textarea v-model="rule.expression" rows="3" maxlength="1024" :disabled="busy || disabled || proposing" @input="invalidate" /></label>

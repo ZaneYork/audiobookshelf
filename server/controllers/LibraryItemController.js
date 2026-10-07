@@ -85,7 +85,7 @@ class LibraryItemController {
   }
   async recognizeBoundaries(req, res) {
     if(!req.user.canUpdate)return res.sendStatus(403)
-    try { const run=await require('../boundaries/BoundaryManager').getBoundaryManager().automatic.recognize(req.libraryItem,req.user);res.status(202).json({state:run.state,total:run.total,completed:run.completed}) }
+    try { const manager=require('../boundaries/BoundaryManager').getBoundaryManager();const run=await (req.libraryItem.mediaType==='book'?manager.bookRecognition.start(req.libraryItem,req.user):manager.automatic.recognize(req.libraryItem,req.user));res.status(202).json({state:run.state,total:run.total,completed:run.completed}) }
     catch(error){res.status(error.status||400).json({error:'Recognition unavailable'})}
   }
   async putChapterBoundaries(req,res){
