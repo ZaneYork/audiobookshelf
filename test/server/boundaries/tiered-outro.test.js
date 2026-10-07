@@ -125,11 +125,11 @@ describe('Corrected-model cached tail reuse', () => {
     assert.equal(result.text,'original');assert.equal(result.alignmentValid,false);assert.equal(result.alignmentRecovery.reason,'alignment-budget-exhausted')
   })
   it('keeps unsupported forced alignment inert even if native diagnostic hypothesis has timestamps',async()=>{
-    const {CtcAlignment}=require('../../../server/boundaries/CtcAlignment'),{hash}=require('../../../server/boundaries/contract'),cache=new Map(),unit={id:'u',parts:[{fileId:'f',track:{}}]},raw={id:'raw',modelId:'pa',text:'original',start:0,end:55,duration:55}
+    const {CtcAlignment}=require('../../../server/boundaries/CtcAlignment'),{hash}=require('../../../server/boundaries/contract'),cache=new Map(),unit={id:'u',parts:[{fileId:'f',track:{}}]},raw={id:'raw',modelId:'pa',realInference:true,text:'original',start:0,end:55,duration:55}
     const manager={sourceIdentity:{inspect:async()=>({signature:'s'})},read:async k=>cache.get(k)},automatic={manager,charge:async()=>{throw Error('Unexpected reserve')}}
     const aligner=new CtcAlignment(automatic,{});aligner.identity=async()=> 'ctc'
     const key='tiered-ctc-'+hash(['asset',[['f','s']],unit.id,raw.id,raw.text,[raw.start,raw.end],'ctc'])
-    cache.set(key,{ctcAlignment:{result:{text:'original',alignmentValid:false,words:[],native:{text:'worse',alignmentValid:true}}}})
+    cache.set(key,{...raw,recognitionTranscriptId:raw.id,recognitionModelId:raw.modelId,ctcAlignment:{cacheKey:key,mode:'forced',result:{modelId:'ctc',identity:{modelId:'ctc'},realInference:true,alignmentPolicy:'sensevoice-external-ctc-v1',duration:55,text:'original',alignmentValid:false,words:[],native:{text:'worse',alignmentValid:true}}}})
     const result=await aligner.align({},unit,raw,'asset');assert.equal(result.text,'original');assert.equal(result.alignmentValid,false);assert.equal(result.ctcAlignment.mode,'forced')
   })
 })

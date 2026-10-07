@@ -38,10 +38,22 @@ class TieredOutro {
     for (const row of entries) {
       const key = 'tiered-asr-' + hash([assetRevision, info.proofs, unit.id, row.range, info.modelId])
       if (row.id !== key) continue
-      const value = require('./BoundedCifAlignment').recover(await manager.read(key))
-      if (value?.id === key && value.modelId === info.modelId && value.unitId === unit.id && value.start === row.range[0] && value.end === row.range[1] && value.realInference && (value.alignmentValid || this.aligner.configured) && Math.abs(value.duration-(row.range[1]-row.range[0]))<=.02) return { range: row.range, transcript: value }
+      const stored = await manager.read(key)
+      if (stored?.id !== key || stored.modelId !== info.modelId || stored.unitId !== unit.id || stored.start !== row.range[0]) continue
+      const value = await this.normalizeCached(unit, row.range, stored)
+      const mapped = value.sourceClock && require('./DecodedSourceClock').verified(value.sourceClock, value.duration)
+      if (value.realInference && (value.alignmentValid || this.aligner.configured) && (mapped || value.end === row.range[1] && Math.abs(value.duration-(row.range[1]-row.range[0]))<=.02)) return { range: row.range, transcript: value }
     }
     return null
+  }
+  async normalizeCached(unit, range, cached) {
+    let value = cached
+    if (cached.sourceClock && (cached.sourceClock.version !== require('./DecodedSourceClock').VERSION || cached.sourceClock.start !== range[0] || cached.sourceClock.requestedRange?.[0] !== range[0] || cached.sourceClock.requestedRange?.[1] !== range[1] || cached.sourceDurationMatches && (!require('./DecodedSourceClock').verified(cached.sourceClock,cached.duration) || cached.end !== cached.sourceClock.end))) throw Error('Untrusted ASR cache sample clock')
+    if (cached?.alignmentReason === 'decoded-source-duration-mismatch' && cached.alignmentComplete && cached.words?.length && !cached.ctcAlignment) {
+      const pcm = await this.automatic.pcm(unit, range)
+      value = require('./DecodedSourceClock').recover(cached, pcm.sourceClock)
+    }
+    return require('./BoundedCifAlignment').recover(value)
   }
   async transcript(item, unit, range, assetRevision, stage, purpose = 'terminal-default-window', kind = 'outro') {
     const manager = this.automatic.manager, info = await this.cacheIdentity(unit, assetRevision, stage), { proofs, modelId } = info
@@ -49,12 +61,12 @@ class TieredOutro {
     // Unique source seconds still deduplicate in the original book ledger.
     const key = 'tiered-asr-' + hash([assetRevision, proofs, unit.id, range, modelId])
     const cached = await manager.read(key)
-    if (cached) { const bounded=require('./BoundedCifAlignment').recover(cached);await this.rememberWindow(info, key, range, bounded); return bounded }
+    if (cached) { if (cached.id !== key || cached.modelId !== modelId || cached.unitId !== unit.id || cached.start !== range[0] || cached.end !== range[1] && !cached.sourceClock) throw Error('Untrusted ASR cache identity'); const bounded=await this.normalizeCached(unit,range,cached);await this.rememberWindow(info, key, range, bounded); return bounded }
     await this.automatic.charge(item, unit, kind, range, true)
     const pcm = await this.automatic.pcm(unit, range)
     const result = await this.provider.transcribe(stage, pcm, range[1] - range[0], manager.directory)
     if (result.modelId !== modelId) throw Error('Local ASR identity changed')
-    const value = { ...result, id: key, unitId: unit.id, kind, start: range[0], end: range[1], purpose }
+    const value = { ...result, id: key, unitId: unit.id, kind, start: range[0], end: result.sourceClock && result.sourceDurationMatches ? result.sourceClock.end : range[1], requestedRange: [...range], purpose }
     await manager.write(key, value)
     const bounded=require('./BoundedCifAlignment').recover(value)
     await this.rememberWindow(info, key, range, bounded)

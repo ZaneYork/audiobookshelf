@@ -81,11 +81,13 @@ class BookRecognitionAdapter {
     if(!stage)return null
     const policy=await this.windowPolicy(item,kind)
     if(action.type==='extend-window'&&policy.explicit&&(!policy.fallback||action.seconds>policy.fallback))return null
-    const seconds=action.type==='extend-window'?action.seconds:edge?.full?edge.full.end-edge.full.start:policy.initial
+    const requested=edge?.full?.sourceClock?.requestedRange || edge?.full?.requestedRange
+    const seconds=action.type==='extend-window'?action.seconds:edge?.full?requested ? requested[1]-requested[0] : edge.full.end-edge.full.start:policy.initial
     const range=Budget.plan(unit,kind,seconds,seconds>Budget.DEFAULT_WINDOW?'variant-evidence':null)
     let cachedFull=edge?.full
     if(cachedFull&&tiered.cacheIdentity&&cachedFull.modelId!==(await tiered.cacheIdentity(unit,source.assetRevision,stage)).modelId)cachedFull=null
-    const reusable=action.type!=='upgrade-asr'&&cachedFull&&require('./AlbumRuleMatcher').validTranscript(cachedFull,unit)&&Math.abs(cachedFull.start-range[0])<.002&&Math.abs(cachedFull.end-range[1])<.002
+    const mapped=cachedFull?.sourceClock&&require('./DecodedSourceClock').verified(cachedFull.sourceClock,cachedFull.duration)&&cachedFull.end===cachedFull.sourceClock.end&&cachedFull.sourceClock.requestedRange[0]===range[0]&&cachedFull.sourceClock.requestedRange[1]===range[1]
+    const reusable=action.type!=='upgrade-asr'&&cachedFull&&require('./AlbumRuleMatcher').validTranscript(cachedFull,unit)&&Math.abs(cachedFull.start-range[0])<.002&&(mapped||Math.abs(cachedFull.end-range[1])<.002)
     const full=reusable?cachedFull:await tiered.align(item,unit,await tiered.transcript(item,unit,range,source.assetRevision,stage,'book-rule-workflow',kind),source.assetRevision,stage)
     const length=range[1]-range[0]
     const confirmationRange=kind==='intro'?[range[0],range[1]-Math.min(5,length/4)]:[range[0]+Math.min(5,length/4),range[1]]
@@ -102,7 +104,8 @@ class BookRecognitionAdapter {
     if(this.cacheOnly||!edge?.full?.words?.length)return 0
     const c=await this.manager.albumRules.context(item),rules=c.state.rules.filter(r=>r.kind===kind&&r.pattern&&r.window)
     if(!rules.length||rules.some(r=>require('./AlbumRuleMatcher').anchors(r,edge.full).length))return 0
-    return Math.max(0,...rules.map(r=>r.window.fallback>edge.full.duration?r.window.fallback:0))
+    const requested=edge.full.sourceClock?.requestedDuration || edge.full.duration
+    return Math.max(0,...rules.map(r=>r.window.fallback>requested?r.window.fallback:0))
   }
 }
 function annotationInput(transcript,kind){try{return Edge.buildInput(transcript,kind)}catch{return null}}

@@ -191,10 +191,15 @@ class AutomaticBookManager {
   async pcm(unit, range) {
     const parts = sourceParts(unit, ...range),
       args = ['-v', 'error', '-nostdin']
+    const signatures = []
+    for (const part of parts) signatures.push((await this.manager.sourceIdentity.inspect(part.track)).signature)
     for (const part of parts) args.push('-ss', String(part.fileStart), '-t', String(part.fileEnd - part.fileStart), '-i', part.track.metadata.path)
     const filters = parts.map((_, index) => `[${index}:a]aresample=8000,aformat=sample_fmts=s16:channel_layouts=mono[a${index}]`).join(';') + ';' + parts.map((_, index) => `[a${index}]`).join('') + `concat=n=${parts.length}:v=0:a=1[out]`
     args.push('-filter_complex', filters + `;[out]atrim=end_sample=${Math.round((range[1] - range[0]) * 8000)},asetpts=PTS-STARTPTS[bounded]`, '-map', '[bounded]', '-ar', '8000', '-ac', '1', '-f', 's16le', 'pipe:1')
-    return run(this.options.ffmpeg || process.env.FFMPEG_PATH || 'ffmpeg', args, this.manager, Math.ceil((range[1] - range[0]) * 16000) + 64000, 60000)
+    const pcm = await run(this.options.ffmpeg || process.env.FFMPEG_PATH || 'ffmpeg', args, this.manager, Math.ceil((range[1] - range[0]) * 16000) + 64000, 60000)
+    pcm.sourceClock = await require('./DecodedSourceClock').inspect(pcm, range, parts, this.manager, this.options)
+    for (let index = 0; index < parts.length; index++) if (signatures[index] !== (await this.manager.sourceIdentity.inspect(parts[index].track)).signature) pcm.sourceClock.status = 'source-changed-during-decode'
+    return pcm
   }
   async window(item, unit, kind, assetRevision) {
     const proofs = []

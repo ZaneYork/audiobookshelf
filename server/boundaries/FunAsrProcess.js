@@ -96,7 +96,10 @@ class FunAsrProcess {
       // endpoint differs from decoded samples. Such a result cannot authorize
       // a cut; neither stretch timestamps nor repeatedly infer it for free.
       result.requestedDuration = duration
-      result.sourceDurationMatches = Math.abs(result.duration - duration) <= 0.02
+      result.decodedAlignment = { valid: result.alignmentValid, reason: result.alignmentReason }
+      result.requestedDurationMatches = Math.abs(result.duration - duration) <= 0.02
+      result.sourceClock = pcm.sourceClock || null
+      result.sourceDurationMatches = pcm.sourceClock ? require('./DecodedSourceClock').verified(pcm.sourceClock, result.duration) : result.requestedDurationMatches
       if (!result.sourceDurationMatches) { result.alignmentValid = false; result.alignmentReason = 'decoded-source-duration-mismatch' }
       return result
     } finally { await fs.rm(temporary, { recursive: true, force: true }) }
