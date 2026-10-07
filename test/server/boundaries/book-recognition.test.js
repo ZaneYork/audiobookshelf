@@ -34,6 +34,20 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   const before=calls.length;await run();assert.equal(calls.length,before,'resolved cache must not repeat model work')
   const manifest=await Review.snapshot(manager,item,await manager.read(manager.key(item.id)));assert.equal(manifest.logicalChapters[0].edgeStates.outro.status,'none')
  })
+ it('runs selected real chapter scope through the same pipeline and never transcribes or judges outside it',async()=>{
+  const selected=model.units[0].id;adapter.decide=async input=>{calls.push(input);return input.target.kind==='outro'?answer(input,'body'):answer(input,'intro')}
+  await manager.bookRecognition.start(item,user,{unitIds:[selected]});await manager.bookRecognition.wait(item);const state=await manager.bookRecognition.status(item,source,model)
+  assert.equal(state.total,2);assert.equal(state.state,'complete');assert.deepEqual(state.recognitionUnitIds,[selected]);assert.ok(calls.every(i=>i.target.unitId===selected));assert.equal(state.counts.none,1)
+  await assert.rejects(manager.bookRecognition.start(item,user,{unitIds:['foreign']}));await assert.rejects(manager.bookRecognition.start(item,user,{unitIds:[selected,selected]}))
+  const before=calls.length;await run();assert.equal((await manager.bookRecognition.status(item,source,model)).total,6);assert.ok(calls.length>before,'a selected complete task must not mark the whole book complete')
+ })
+ it('withdraws old imported automatic marks after a current selected workflow confirms absence and preserves manual marks outside scope',async()=>{
+  const legacy={id:'legacy-cache',kind:'outro',start:1,end:2,reviewStatus:'approved',evidence:{cacheImport:'stage31-verified-source-coordinates',approval:'automatic-book-policy'}},manual={id:'human',kind:'outro',start:101,end:102,reviewStatus:'approved',evidence:{approval:'human'}}
+  await manager.write(manager.key(item.id),{version:1,enabled:true,state:'ready',origin:'manual',...source,manifestRevision:'legacy-revision',segments:[legacy,manual]})
+  adapter.decide=async input=>input.target.kind==='outro'?answer(input,'body'):answer(input,'intro')
+  await manager.bookRecognition.start(item,user,{unitIds:[model.units[0].id]});await manager.bookRecognition.wait(item)
+  const view=await manager.get(item,null,10,0,false,user);assert.ok(!view.segments.some(s=>s.id==='legacy-cache'));assert.ok(view.segments.some(s=>s.id==='human'));assert.ok(view.segments.some(s=>s.kind==='intro'&&s.start<100));assert.equal((await manager.read(manager.key(item.id))).segments.length,2,'source history must remain available')
+ })
  it('leaves empty ASR, missing independent evidence and unconfigured model unresolved, never absent',async()=>{
   corpus.edges[0].full.words=[];corpus.edges[1].confirmation=null;await manager.write('album-rule-corpus-'+hash(item.id),corpus)
   const result=await run();assert.equal(result.state,'partial');assert.equal(result.counts.none,0);assert.equal(result.completed,0);assert.ok(result.rows.every(r=>r.status==='unresolved'));assert.ok(result.rows.some(r=>r.reason==='missing-aligned-independent-evidence'))

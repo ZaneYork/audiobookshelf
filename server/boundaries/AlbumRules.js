@@ -175,9 +175,17 @@ class AlbumRules {
   }
   async overlay(item,manifest){
     const model=Review.chapters(item),state=await this.manager.read(this.key(item))
-    const base=manifest.segments.filter(s=>s.evidence?.route!=='album-rule-v1')
+    let base=manifest.segments.filter(s=>s.evidence?.route!=='album-rule-v1')
     if(state?.assetRevision!==manifest.assetRevision || state.geometryRevision!==model.geometryRevision || state.engineVersion!==Matcher.VERSION)return {...manifest,segments:base,manifestRevision:base.length===manifest.segments.length?manifest.manifestRevision:hash([manifest.assetRevision,manifest.enabled,base])}
-    const manual=await this.manager.read(this.manager.key(item.id)),units=new Map(model.units.map(u=>[u.id,u])),ruleVersions=new Set(state.rules.map(r=>r.id+':'+r.version)),groups=new Map(model.units.map(u=>[u.id,[]])),removed=new Set(),added=[]
+    const manual=await this.manager.read(this.manager.key(item.id)),workflow=await this.manager.read('book-rule-workflow-'+hash(item.id)),corpus=await this.manager.read('album-rule-corpus-'+hash(item.id))
+    // Imported automatic samples are not manual decisions. Once the current
+    // workflow revalidates their edges, remove that old layer before overlaying
+    // safe current hits, including explicitly absent and unresolved edges.
+    if(workflow?.assetRevision===manifest.assetRevision&&workflow.geometryRevision===model.geometryRevision&&workflow.ruleRevision===state.revision&&workflow.corpusRevision===hash(corpus)&&workflow.markerRevision===hash([manual?.manifestRevision||'',manual?.chapterEdits||{}])){
+      const reviewed=new Set(workflow.rows.map(r=>r.unitId+':'+r.kind))
+      base=base.filter(s=>{if(s.evidence?.cacheImport!=='stage31-verified-source-coordinates'||s.evidence?.approval!=='automatic-book-policy')return true;const u=Review.ownerOf(model.units,s.start);return !u||manual?.chapterEdits?.[u.chapterId]===u.version||!reviewed.has(u.id+':'+s.kind)})
+    }
+    const units=new Map(model.units.map(u=>[u.id,u])),ruleVersions=new Set(state.rules.map(r=>r.id+':'+r.version)),groups=new Map(model.units.map(u=>[u.id,[]])),removed=new Set(),added=[]
     for(const segment of base){let lo=0,hi=model.units.length;while(lo<hi){const mid=(lo+hi)>>1;if(model.units[mid].end<=segment.start)lo=mid+1;else hi=mid}for(let i=lo;i<model.units.length&&model.units[i].start<segment.end;i++)groups.get(model.units[i].id).push(segment)}
     for(const hit of state.hits||[]){
       const unit=units.get(hit.unitId)
