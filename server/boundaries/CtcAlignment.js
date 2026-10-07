@@ -9,7 +9,8 @@ class CtcAlignment {
     const identity=await this.identity(),key='tiered-ctc-'+hash([assetRevision,proofs,unit.id,raw.id,raw.text,[raw.start,raw.end],identity])
     const materialize = result => ({...raw,...result,id:key+'-forced',recognitionTranscriptId:raw.id,recognitionModelId:raw.modelId,modelId:'paired-ctc-'+hash([raw.modelId,identity]),ctcAlignment:{cacheKey:key,mode:'forced',result},realInference:true})
     const cached=await manager.read(key);if(cached)return materialize(cached.ctcAlignment.result)
-    await this.automatic.charge(item,unit,'outro',[raw.start,raw.end],true)
+    const kind=['intro','outro'].includes(raw.kind)?raw.kind:Math.abs(raw.start-unit.start)<=.02?'intro':'outro'
+    await this.automatic.charge(item,unit,kind,[raw.start,raw.end],true)
     const pcm=await this.automatic.pcm(unit,[raw.start,raw.end]),temporary=await fs.mkdtemp(Path.join(manager.directory,'ctc-align-'))
     try{
       const source=Path.join(temporary,'source.pcm'),wav=Path.join(temporary,'source.wav');await fs.writeFile(source,pcm)
