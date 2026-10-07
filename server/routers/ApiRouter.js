@@ -112,6 +112,8 @@ class ApiRouter {
     this.router.post('/items/:id/boundary-recognize', LibraryItemController.middleware.bind(this), LibraryItemController.recognizeBoundaries.bind(this))
     this.router.put('/items/:id/boundary-chapter', LibraryItemController.middleware.bind(this), LibraryItemController.putChapterBoundaries.bind(this))
     this.router.get('/items/:id/boundary-assistance', LibraryItemController.middleware.bind(this), LibraryItemController.chapterBoundaryAssistance.bind(this))
+    this.router.get('/items/:id/boundary-rules', LibraryItemController.middleware.bind(this), LibraryItemController.albumBoundaryRules.bind(this))
+    this.router.post('/items/:id/boundary-rules/:action', LibraryItemController.middleware.bind(this), LibraryItemController.albumBoundaryRules.bind(this))
     this.router.put('/items/:id/boundary-auto', LibraryItemController.middleware.bind(this), LibraryItemController.putAutomaticBoundaries.bind(this))
     this.router.get('/items/:id/boundary-book-settings', LibraryItemController.middleware.bind(this), LibraryItemController.getBookBoundarySettings.bind(this))
     this.router.put('/items/:id/boundary-book-settings', LibraryItemController.middleware.bind(this), LibraryItemController.putBookBoundarySettings.bind(this))

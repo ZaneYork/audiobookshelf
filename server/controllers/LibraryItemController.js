@@ -94,6 +94,16 @@ class LibraryItemController {
     try{res.json(await require('../boundaries/ChapterReview').put(require('../boundaries/BoundaryManager').getBoundaryManager(),req.libraryItem,req.body))}
     catch(error){res.status(error.status||400).json({error:error.status===409?'Chapter changed; reload':'Invalid chapter boundaries'})}
   }
+  async albumBoundaryRules(req,res){
+    if(!req.user.canUpdate)return res.sendStatus(403)
+    if(req.libraryItem.mediaType!=='book')return res.sendStatus(400)
+    try{
+      const rules=require('../boundaries/BoundaryManager').getBoundaryManager().albumRules
+      const action=req.params.action || 'get'
+      if(!['get','propose','preview','apply','undo'].includes(action))return res.sendStatus(404)
+      res.json(await rules[action](req.libraryItem,req.body,req.user))
+    }catch(error){res.status(error.status||400).json({error:error.status===409?'Album changed; reload':'Rule operation unavailable or invalid'})}
+  }
   async chapterBoundaryAssistance(req,res){
     if(!req.user.canUpdate)return res.sendStatus(403)
     if(req.libraryItem.mediaType!=='book')return res.sendStatus(400)

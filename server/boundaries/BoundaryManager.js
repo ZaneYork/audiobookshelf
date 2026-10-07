@@ -24,6 +24,7 @@ class BoundaryManager {
     this.sourceIdentity = new (require('./SourceIdentity').SourceIdentity)(this)
     this.automatic = new (require('./AutomaticBookManager').AutomaticBookManager)(this, options.autoAsr || { binary: process.env.ABS_BOUNDARY_ASR_BINARY, model: process.env.ABS_BOUNDARY_ASR_MODEL, ffmpeg: options.ffmpeg, language: process.env.ABS_BOUNDARY_ASR_LANGUAGE,
       tiered: process.env.ABS_BOUNDARY_FUNASR_PYTHON && process.env.ABS_BOUNDARY_FUNASR_WORKER && process.env.ABS_BOUNDARY_FUNASR_MODELS ? { python: process.env.ABS_BOUNDARY_FUNASR_PYTHON, worker: process.env.ABS_BOUNDARY_FUNASR_WORKER, modelsRoot: process.env.ABS_BOUNDARY_FUNASR_MODELS } : null })
+    this.albumRules = new (require('./AlbumRules').AlbumRules)(this)
   }
   key(itemId, episodeId) {
     return hash([itemId, episodeId || null])
@@ -90,7 +91,10 @@ class BoundaryManager {
       let manual = await this.read(this.key(item.id, episodeId))
       if (manual?.origin === 'manual' && manual.assetRevision === assetRevision && (review || manual.enabled)) {
         if (review) return manual
-        if (manual.chapterEdits && item.mediaType === 'book') { const snapshot=await require('./ChapterReview').snapshot(this,item,manual,episodeId);manual={...manual,segments:snapshot.segments,manifestRevision:snapshot.manifestRevision} }
+        if (item.mediaType === 'book' && !episodeId) {
+          if(manual.chapterEdits){const snapshot=await require('./ChapterReview').snapshot(this,item,manual,episodeId);manual={...manual,segments:snapshot.segments,manifestRevision:snapshot.manifestRevision}}
+          else manual=await this.albumRules.overlay(item,manual)
+        }
         if (user && !episodeId && item.mediaType === 'book') {
           const preference = await this.automatic.preference(item, user)
           const book = await this.automatic.bookSettings(item)
@@ -102,7 +106,7 @@ class BoundaryManager {
     }
     if (!review && user) {
       const automatic = await this.automatic.manifest(item, user, episodeId, currentTime, { assetRevision, duration })
-      if (automatic) return automatic
+      if (automatic) return item.mediaType==='book' && !episodeId ? this.albumRules.overlay(item,automatic) : automatic
     }
     const key = this.key(item.id, episodeId)
     const record = await this.read(key)
@@ -329,6 +333,7 @@ class BoundaryManager {
   }
   close() {
     this.closed = true
+    this.albumRules?.close()
     this.jobs.clear()
     this.child?.kill()
     this.automatic.tiered?.close()

@@ -150,6 +150,17 @@ export default class LocalAudioPlayer extends EventEmitter {
     if (Number.isFinite(session.skipManualReplayTime)) this.boundaryPolicy.manualSeek(session.skipManualReplayTime)
   }
 
+  async refreshBoundaryManifest({itemId,userId,configId}) {
+    const session=this.boundarySession
+    if(session?.libraryItemId!==itemId || session.userId && session.userId!==userId || this.automaticDisabled)return
+
+    this.boundaryGeneration=(this.boundaryGeneration||0)+1
+    this.boundaryPolicy=this.boundaryPolicy?.updated(null)
+    this.manifestRefreshAt=0
+    if(this.manifestRefreshing)this.boundaryRefreshRequested=true
+    else await this.refreshBoundaries()
+  }
+
   async applyAutomaticBoundarySetting({ itemId, enabled, userId }) {
     if (this.boundarySession?.libraryItemId !== itemId || this.boundarySession?.userId && this.boundarySession.userId !== userId) return
     this.boundaryGeneration = (this.boundaryGeneration || 0) + 1
@@ -169,7 +180,7 @@ export default class LocalAudioPlayer extends EventEmitter {
       const manifest = await this.ctx.$axios.$get(`/api/items/${session.libraryItemId}/boundaries?currentTime=${this.getCurrentTime()}${episode}`)
       if (!this.automaticDisabled && generation === (this.boundaryGeneration || 0) && this.boundarySession?.id === session.id && !this.boundaryPending) this.boundaryPolicy = this.boundaryPolicy.updated(manifest)
     } catch { /* Analysis never gates playback. */ }
-    finally { this.manifestRefreshing = false }
+    finally { this.manifestRefreshing = false;if(this.boundaryRefreshRequested){this.boundaryRefreshRequested=false;this.manifestRefreshAt=0;await this.refreshBoundaries()} }
   }
 
   async completeBoundary(action) {

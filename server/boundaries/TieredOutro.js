@@ -178,6 +178,8 @@ class TieredOutro {
     return null
   }
   async semanticEdge(item,unit,assetRevision,kind) {
+    const cachedRule=await this.automatic.manager.albumRules?.cachedCurrent(item,unit,assetRevision,kind)
+    if(cachedRule)return {...cachedRule,stages:[]}
     const Edge=require('./SemanticEdgeAnnotation'),Decision=require('./SemanticEdgeDecision'),context=this.options.semanticJudge?{judge:this.options.semanticJudge,identity:this.options.semanticJudgeIdentity}:await this.automatic.manager.llm?.context(),stages=[]
     const evaluate=async(raw,stage,mode='default')=>{
       let annotation=await Edge.annotate(this.automatic.manager,raw,kind,context.judge,context.identity,mode)
@@ -205,6 +207,12 @@ class TieredOutro {
         if(!exact){const cached=await this.cachedWindow(unit,assetRevision,stage,range);if(cached)range=cached.range}
         const raw=await this.transcript(item,unit,range,assetRevision,stage,kind+'-default-window',kind)
         if(stage===STAGES[0])small=raw;else large=raw
+        // Apply active album rules before asking a per-edge model. The shortened
+        // confirmation is cached by its real audio input, never an invented crop.
+        const ruleManager=this.automatic.manager.albumRules
+        if(ruleManager){let matched=null;try{matched=await ruleManager.matchCurrent(item,unit,assetRevision,kind,raw,()=>this.transcript(item,unit,kind==='intro'?[raw.start,raw.end-5]:[raw.start+5,raw.end],assetRevision,stage,'album-rule-independent-confirmation',kind))}catch{}
+          if(matched){await ruleManager.recordCurrent(item,unit,assetRevision,matched);return {...matched,stages}}
+        }
         let known=null;try{known=await this.knownTemplate(item,unit,assetRevision,raw,kind)}catch{}
         if(known)return {...known,stages}
         if(!context?.judge)return {ok:false,kind,reason:'semantic-annotator-unconfigured',stages}

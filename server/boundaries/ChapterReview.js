@@ -13,7 +13,7 @@ async function snapshot(manager, item, manifest, episodeId = null) {
   const patterns = new Set((same ? automatic.patterns || [] : []).filter(p => Policy.canUse(p, book)).map(p => p.id))
   const semantics = new Set((same ? automatic.semantics || [] : []).filter(p => Policy.canUseSemantic(p, book)).map(p => p.id))
   const currentChapters=new Map(model.units.map(u=>[u.chapterId,u]))
-  const merged = manifest.segments.filter(segment=>{if(!segment.chapterId)return true;const unit=currentChapters.get(segment.chapterId);return unit && segment.chapterVersion===unit.version && segment.start>=unit.start && segment.end<=unit.end})
+  const merged = manifest.segments.filter(segment=>{if(segment.evidence?.route==='album-rule-v1')return false;if(!segment.chapterId)return true;const unit=currentChapters.get(segment.chapterId);return unit && segment.chapterVersion===unit.version && segment.start>=unit.start && segment.end<=unit.end})
   // Build an interval union once; thousands of chapter rows must not scan all
   // existing markers for every candidate or every displayed chapter.
   const occupied=[]
@@ -32,11 +32,13 @@ async function snapshot(manager, item, manifest, episodeId = null) {
     merged.push({...segment,reviewStatus:'approved'});acceptedEnd=segment.end
   }
   merged.sort((a,b)=>a.start-b.start)
-  const groups=new Map(model.units.map(u=>[u.id,[]]));for(const segment of merged){const unit=ownerOf(model.units,segment.start);if(unit)groups.get(unit.id).push(segment)}
+  const overlay=manager.albumRules && !episodeId?await manager.albumRules.overlay(item,{...manifest,segments:merged}):{segments:merged}
+  const displayed=overlay.segments
+  const groups=new Map(model.units.map(u=>[u.id,[]]));for(const segment of displayed){const unit=ownerOf(model.units,segment.start);if(unit)groups.get(unit.id).push(segment)}
   const processed=new Set(same?automatic.processedIds||[]:[]),uncertain=new Set(same?(automatic.semantics||[]).filter(s=>!s.ok).map(s=>s.unitId):[])
   const run = manager.automatic.recognitionRuns?.get(item.id)
   return {
-    ...manifest, segments: merged, manifestRevision: hash([manifest.assetRevision,manifest.enabled,merged]),
+    ...manifest, segments: displayed, manifestRevision: hash(overlay.albumRuleRevision?[manifest.assetRevision,manifest.enabled,displayed,overlay.albumRuleRevision]:[manifest.assetRevision,manifest.enabled,displayed]),
     chapterModel: model.state,
     logicalChapters: model.units.map(unit => ({ id: unit.chapterId, unitId: unit.id, version: unit.version, metadataId: unit.metadataId, kind: unit.kind, title: unit.title, sourceName: unit.parts[0]?.track.metadata?.filename || '', start: unit.start, end: unit.end, parts: unit.parts.map(({fileId,start,end,fileStart,fileEnd})=>({fileId,start,end,fileStart,fileEnd})), chapterRevision: hash([manifest.assetRevision,unit.version,groups.get(unit.id),manifest.chapterEdits?.[unit.chapterId]||null]), recognitionState: manifest.chapterEdits?.[unit.chapterId]===unit.version ? groups.get(unit.id).length?'reviewed':'no-markers' : groups.get(unit.id).some(s=>s.reviewStatus==='approved')?'marked':same && processed.has(unit.id) ? uncertain.has(unit.id) ? 'uncertain' : groups.get(unit.id).length?'analyzed':'uncertain' : 'pending' })),
     recognition: run && run.assetRevision === manifest.assetRevision ? { state:run.state,total:run.total,completed:run.completed } : { state:'idle',total:model.units.length,completed:model.units.filter(u=>groups.get(u.id).some(s=>s.reviewStatus==='approved') || manifest.chapterEdits?.[u.chapterId]===u.version || processed.has(u.id)).length }

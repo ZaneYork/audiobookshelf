@@ -543,6 +543,11 @@ export default {
       if (!isNaN(this.syncFailedToast)) this.$toast.dismiss(this.syncFailedToast)
       this.syncFailedToast = this.$toast(this.$strings.ToastProgressIsNotBeingSynced, { timeout: false, type: 'error' })
     },
+    async boundaryMarkersChanged(value) {
+      const userId=this.$store.state.user.user?.id,configId=this.$store.state.user.serverConnectionConfig?.id
+      if(value.userId!==userId || value.configId!==configId)return
+      try { await this.playerHandler?.player?.refreshBoundaryManifest?.(value) } catch { this.$toast.error(this.$strings.BoundaryPlaybackSyncError) }
+    },
     automaticBoundarySettingChanged(value) {
       this.playerHandler?.player?.applyAutomaticBoundarySetting?.(value)
     },
@@ -555,6 +560,7 @@ export default {
     }
   },
   mounted() {
+    this.$eventBus.$on('boundary-markers-changed',this.boundaryMarkersChanged)
     this.$eventBus.$on('automatic-boundaries-changed', this.automaticBoundarySettingChanged)
     this.$eventBus.$on('cast-session-active', this.castSessionActive)
     this.$eventBus.$on('playback-seek', this.seek)
@@ -564,6 +570,7 @@ export default {
     this.$eventBus.$on('pause-item', this.pauseItem)
   },
   beforeDestroy() {
+    this.$eventBus.$off('boundary-markers-changed',this.boundaryMarkersChanged)
     this.$eventBus.$off('automatic-boundaries-changed', this.automaticBoundarySettingChanged)
     this.$eventBus.$off('cast-session-active', this.castSessionActive)
     this.$eventBus.$off('playback-seek', this.seek)
