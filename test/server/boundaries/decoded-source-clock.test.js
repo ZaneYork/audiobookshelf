@@ -40,4 +40,13 @@ describe('Decoded source sample clock',()=>{
     const value=await adapter.transcribe({},unit,{assetRevision:'same-source'},'outro',{full,stage:'sensevoice-small'})
     assert.equal(value.full,full);assert.deepEqual(ranges,[[145,200]])
   })
+  it('deduplicates repeated/concurrent old-cache clock decoding and invalidates on changed source or word table',async()=>{
+    const {TieredOutro}=require('../../../server/boundaries/TieredOutro');let signature='source',decodes=0
+    const automatic={manager:{sourceIdentity:{inspect:async()=>({signature})}},pcm:async()=>{decodes++;const pcm=Buffer.alloc(0);pcm.sourceClock=clock();return pcm}},tiered=new TieredOutro(automatic,{}),unit={id:'u',parts:[{fileId:'f',track:{}}]},input=raw()
+    const pair=await Promise.all([tiered.normalizeCached(unit,[140,200],input),tiered.normalizeCached(unit,[140,200],input)]);assert.equal(decodes,1);assert.equal(pair[0],pair[1]);assert.equal(pair[0].alignmentValid,true)
+    await tiered.normalizeCached(unit,[140,200],input);assert.equal(decodes,1)
+    signature='changed';await tiered.normalizeCached(unit,[140,200],input);assert.equal(decodes,2)
+    input.words[0].text='changed';const rejected=await tiered.normalizeCached(unit,[140,200],input);assert.equal(decodes,3);assert.equal(rejected.alignmentValid,false)
+    tiered.close();assert.equal(tiered.clockNormalizations.size,0)
+  })
 })

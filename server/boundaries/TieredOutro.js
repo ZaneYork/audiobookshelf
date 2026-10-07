@@ -10,10 +10,11 @@ class TieredOutro {
     this.provider = new FunAsrProcess(options, automatic.manager)
     this.options = options
     this.aligner = new CtcAlignment(automatic, options)
+    this.clockNormalizations = new Map()
   }
   get configured() { return this.provider.configured }
   get scopedEdges() { return !this.options.semanticJudge || this.options.semanticContract === require('./SemanticEdgeAnnotation').VERSION }
-  close() { this.provider.close(); this.aligner.close() }
+  close() { this.provider.close(); this.aligner.close(); this.clockNormalizations.clear() }
   async identity() { const ids = []; for (const stage of STAGES) ids.push(await this.provider.identity(stage)); return hash([Policy.VERSION, require('./BoundedCifAlignment').VERSION, require('./LlmOutroAnnotation').VERSION, this.scopedEdges ? require('./SemanticEdgeAnnotation').VERSION : null, this.scopedEdges ? require('./SemanticEdgeDecision').VERSION : null, require('./KnownEdgeTemplate').VERSION, this.options.semanticJudgeIdentity || (await this.automatic.manager.llm?.context())?.identity || null, ...ids, this.aligner.configured ? await this.aligner.identity() : null]) }
   async annotate(transcript, context) {
     try { return await require('./LlmOutroAnnotation').annotate(this.automatic.manager, transcript, context?.judge, context?.identity) }
@@ -50,8 +51,16 @@ class TieredOutro {
     let value = cached
     if (cached.sourceClock && (cached.sourceClock.version !== require('./DecodedSourceClock').VERSION || cached.sourceClock.start !== range[0] || cached.sourceClock.requestedRange?.[0] !== range[0] || cached.sourceClock.requestedRange?.[1] !== range[1] || cached.sourceDurationMatches && (!require('./DecodedSourceClock').verified(cached.sourceClock,cached.duration) || cached.end !== cached.sourceClock.end))) throw Error('Untrusted ASR cache sample clock')
     if (cached?.alignmentReason === 'decoded-source-duration-mismatch' && cached.alignmentComplete && cached.words?.length && !cached.ctcAlignment) {
-      const pcm = await this.automatic.pcm(unit, range)
-      value = require('./DecodedSourceClock').recover(cached, pcm.sourceClock)
+      const proofs = []
+      for (const part of unit.parts) proofs.push([part.fileId,(await this.automatic.manager.sourceIdentity.inspect(part.track)).signature])
+      const key = hash([require('./DecodedSourceClock').VERSION,proofs,unit.id,range,cached.id,cached.modelId,cached.text,cached.duration,cached.words,cached.raw?.timestamp,cached.originalAlignmentWords])
+      if (!this.clockNormalizations.has(key)) {
+        if (this.clockNormalizations.size >= 128) this.clockNormalizations.delete(this.clockNormalizations.keys().next().value)
+        const operation = this.automatic.pcm(unit, range).then(pcm => require('./DecodedSourceClock').recover(cached,pcm.sourceClock))
+        this.clockNormalizations.set(key,operation)
+        operation.catch(()=>{if(this.clockNormalizations.get(key)===operation)this.clockNormalizations.delete(key)})
+      }
+      value = await this.clockNormalizations.get(key)
     }
     return require('./BoundedCifAlignment').recover(value)
   }
