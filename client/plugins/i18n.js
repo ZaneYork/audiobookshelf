@@ -95,7 +95,7 @@ Vue.prototype.$languageCodes = {
 }
 
 // Currently loaded strings (default enUS)
-Vue.prototype.$strings = { ...enUsStrings }
+Vue.prototype.$strings = Vue.observable({ ...enUsStrings })
 
 /**
  * Get string and substitute

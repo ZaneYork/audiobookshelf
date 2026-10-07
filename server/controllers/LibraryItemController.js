@@ -70,16 +70,48 @@ class LibraryItemController {
   async getBoundaries(req, res) {
     const episodeId = req.query.episode || null
     if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
-    if (req.query.review === '1' && (!req.user.isAdminOrUp || !req.user.canUpdate)) return res.sendStatus(403)
+    if (req.query.review === '1' && !req.user.canUpdate) return res.sendStatus(403)
     try {
-      const manifest = await require('../boundaries/BoundaryManager').getBoundaryManager().get(req.libraryItem, episodeId, 0, Number(req.query.currentTime) || 0, req.query.review === '1', req.user)
-      res.json({ ...manifest, analysisEnabled: require('../boundaries/BoundaryManager').getBoundaryManager().options.enabled === true, sourceFiles: req.libraryItem.getTrackList(episodeId).map(t => ({ ...(req.query.review === '1' ? { fileId: String(t.ino || t.index) } : {}), filename: t.metadata?.filename || '', size: t.metadata?.size || 0, startOffset: t.startOffset, duration: t.duration, mtimeMs: t.metadata?.mtimeMs ?? null })) })
+      const manager = require('../boundaries/BoundaryManager').getBoundaryManager()
+      let manifest = await manager.get(req.libraryItem, episodeId, 0, Number(req.query.currentTime) || 0, req.query.review === '1', req.user)
+      if (req.query.review === '1' && req.libraryItem.mediaType === 'book') manifest = await require('../boundaries/ChapterReview').snapshot(manager, req.libraryItem, manifest, episodeId)
+      res.json({ ...manifest, ...(req.query.review === '1' ? { sourceChapters: (req.libraryItem.media.chapters || []).map(c => ({ id: c.id, title: c.title, start: c.start, end: c.end })) } : {}), analysisEnabled: require('../boundaries/BoundaryManager').getBoundaryManager().options.enabled === true, sourceFiles: req.libraryItem.getTrackList(episodeId).map(t => ({ ...(req.query.review === '1' ? { fileId: String(t.ino || t.index) } : {}), filename: t.metadata?.filename || '', size: t.metadata?.size || 0, startOffset: t.startOffset, duration: t.duration, mtimeMs: t.metadata?.mtimeMs ?? null })) })
     } catch { res.status(503).json({ state: 'error', enabled: false, segments: [] }) }
   }
 
   async getAutomaticBoundaries(req, res) {
     try { res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().automatic.profile(req.libraryItem, req.user)) }
     catch { res.status(503).json({ state: 'unavailable', enabled: false }) }
+  }
+  async recognizeBoundaries(req, res) {
+    if(!req.user.canUpdate)return res.sendStatus(403)
+    try { const run=await require('../boundaries/BoundaryManager').getBoundaryManager().automatic.recognize(req.libraryItem,req.user);res.status(202).json({state:run.state,total:run.total,completed:run.completed}) }
+    catch(error){res.status(error.status||400).json({error:'Recognition unavailable'})}
+  }
+  async putChapterBoundaries(req,res){
+    if(!req.user.canUpdate)return res.sendStatus(403)
+    if(req.libraryItem.mediaType!=='book')return res.sendStatus(400)
+    try{res.json(await require('../boundaries/ChapterReview').put(require('../boundaries/BoundaryManager').getBoundaryManager(),req.libraryItem,req.body))}
+    catch(error){res.status(error.status||400).json({error:error.status===409?'Chapter changed; reload':'Invalid chapter boundaries'})}
+  }
+  async chapterBoundaryAssistance(req,res){
+    if(!req.user.canUpdate)return res.sendStatus(403)
+    if(req.libraryItem.mediaType!=='book')return res.sendStatus(400)
+    try {
+      const manager=require('../boundaries/BoundaryManager').getBoundaryManager(),model=require('../boundaries/ChapterReview').chapters(req.libraryItem)
+      const chapter=model.units.find(u=>u.chapterId===req.query.chapterId)
+      if(!chapter)return res.sendStatus(404)
+      const source=await manager.sourceEnvelope(req.libraryItem.getTrackList(null),0,true)
+      const imported=await manager.read('chapter-assistance-'+require('../boundaries/contract').hash(req.libraryItem.id))
+      const record=await manager.read(manager.automatic.key(req.libraryItem))
+      const rows=imported?.assetRevision===source.assetRevision?imported.transcripts||[]:record?.assetRevision===source.assetRevision?record.transcripts||[]:[]
+      const transcripts=[]
+      for(const row of rows.filter(t=>t.start<chapter.end && t.end>chapter.start)){
+        const cached=row.words?null:await manager.read(row.id)
+        transcripts.push({id:row.id,start:row.start,end:row.end,text:row.text,modelId:row.modelId,provider:row.provider,words:row.words || (cached?.words||[]).map(w=>({...w,start:row.start+w.start,end:row.start+w.end}))})
+      }
+      res.json({chapterId:chapter.chapterId,chapterVersion:chapter.version,assetRevision:source.assetRevision,transcripts})
+    } catch { res.status(503).json({error:'Cached assistance unavailable'}) }
   }
 
   async putAutomaticBoundaries(req, res) {
@@ -88,13 +120,26 @@ class LibraryItemController {
     catch (error) { res.status(error.status || 400).json({ error: error.status === 409 ? 'Setting changed; reload' : 'Invalid personal book setting' }) }
   }
 
+  async getBookBoundarySettings(req, res) {
+    if (!req.user.canUpdate) return res.sendStatus(403)
+    if (req.libraryItem.mediaType !== 'book') return res.sendStatus(400)
+    try { res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().automatic.bookSettings(req.libraryItem)) }
+    catch { res.sendStatus(503) }
+  }
+
+  async putBookBoundarySettings(req, res) {
+    if (!req.user.canUpdate) return res.sendStatus(403)
+    try { res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().automatic.setBookSettings(req.libraryItem, req.user, req.body)) }
+    catch (error) { res.status(error.status || 400).json({ error: error.status === 409 ? 'Book settings changed; reload' : 'Invalid book settings' }) }
+  }
+
   async automaticAdvice(req, res) {
     try { res.json(await require('../boundaries/BoundaryManager').getBoundaryManager().automatic.advice(req.libraryItem)) }
     catch { res.status(400).json({ state: 'invalid-suggestion', executable: false }) }
   }
 
   async addBoundaryTemplate(req, res) {
-    if (!req.user.isAdminOrUp) return res.sendStatus(403)
+    if (!req.user.canUpdate) return res.sendStatus(403)
     const episodeId = req.query.episode || null
     if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
     try {
@@ -103,7 +148,7 @@ class LibraryItemController {
   }
 
   async putBoundaries(req, res) {
-    if (!req.user.isAdminOrUp || !req.user.canUpdate) return res.sendStatus(403)
+    if (!req.user.canUpdate) return res.sendStatus(403)
     const episodeId = req.query.episode || null
     if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(ep => ep.id === episodeId)) return res.sendStatus(404)
     try {

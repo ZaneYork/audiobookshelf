@@ -14,6 +14,7 @@ class AutomaticBookManager {
     this.asr = new LocalAsr(options, manager)
     this.tiered = options.tiered ? new (require('./TieredOutro').TieredOutro)(this, { ...options.tiered, ffmpeg: options.ffmpeg }) : null
     this.validated = new Map()
+    this.recognitionRuns = new Map()
   }
   get configured() { return this.asr.configured || this.tiered?.configured }
   async providerIdentity() {
@@ -25,17 +26,81 @@ class AutomaticBookManager {
   preferenceKey(item, user) {
     return 'auto-user-' + hash([item.id, user.id])
   }
+  bookSettingsKey(item) {
+    return 'auto-book-settings-' + hash(item.id)
+  }
+  async bookSettings(item) {
+    return (await this.manager.read(this.bookSettingsKey(item))) || { enabled: true, introText: '', outroText: '', revision: '' }
+  }
+  async setBookSettings(item, user, input) {
+    if (!user?.canUpdate) { const error = Error('Book update permission required'); error.status = 403; throw error }
+    if (item.mediaType !== 'book' || typeof input.enabled !== 'boolean' || Object.keys(input).some(key => !['enabled', 'introText', 'outroText', 'expectedRevision'].includes(key))) throw Error('Invalid book settings')
+    const settings = { enabled: input.enabled, introText: input.introText || '', outroText: input.outroText || '' }
+    for (const key of ['introText', 'outroText']) if (typeof settings[key] !== 'string' || settings[key].length > 500 || (settings[key] && Policy.normalize(settings[key]).length < 6)) throw Error('Invalid book correction')
+    settings.revision = hash(settings)
+    await this.manager.transact(this.bookSettingsKey(item), latest => {
+      if (input.expectedRevision !== (latest?.revision || '')) { const error = Error('Book settings changed'); error.status = 409; throw error }
+      return settings
+    })
+    return settings
+  }
   async preference(item, user) {
     return user?.id ? await this.manager.read(this.preferenceKey(item, user)) : null
+  }
+  async recognize(item, user) {
+    if (!user?.canUpdate) { const error=Error('Book update permission required');error.status=403;throw error }
+    if (item.mediaType !== 'book') throw Error('Book required')
+    const model=require('./ChapterReview').chapters(item),source=await this.manager.sourceEnvelope(item.getTrackList(null),0,true)
+    if (!model.units.length) return { state:'unavailable',total:0,completed:0 }
+    const existing=this.recognitionRuns.get(item.id)
+    if(existing?.assetRevision===source.assetRevision && existing.state==='running')return existing
+    const manual=await this.manager.read(this.manager.key(item.id,null))
+    const concurrent=this.recognitionRuns.get(item.id)
+    if(concurrent?.assetRevision===source.assetRevision && concurrent.state==='running')return concurrent
+    const manualUnits=new Set()
+    if(manual?.assetRevision===source.assetRevision){
+      for(const unit of model.units)if(manual.chapterEdits?.[unit.chapterId]===unit.version)manualUnits.add(unit.id)
+      for(const segment of manual.segments||[]){const owner=require('./ChapterReview').ownerOf(model.units,segment.start);if(owner && segment.reviewStatus==='approved' && segment.end<=owner.end)manualUnits.add(owner.id)}
+    }
+    const run={state:'running',assetRevision:source.assetRevision,total:model.units.length,completed:manualUnits.size}
+    this.recognitionRuns.set(item.id,run)
+    if(manualUnits.size===model.units.length){run.state='cached';return run}
+    if(!this.configured){run.state='unavailable';return run}
+    setImmediate(async()=>{
+      try {
+        const provider=await this.providerIdentity();let lastCompleted=-1
+        while(!this.manager.closed){
+          const record=await this.manager.read(this.key(item))
+          const cached=record?.assetRevision===source.assetRevision && record.geometryRevision===model.geometryRevision && record.providerModelId===provider
+          const done=new Set([...manualUnits,...(cached?record.processedIds||[]:[])])
+          run.completed=model.units.filter(u=>done.has(u.id)).length
+          const pending=model.units.filter(u=>!done.has(u.id) && u.eligible)
+          if(!pending.length){run.state=run.completed===run.total?'complete':'partial';break}
+          if(record?.assetRevision===source.assetRevision && (record.terminalFailure || record.retryAt>Date.now())){run.state='failed';break}
+          if(run.completed<=lastCompleted){run.state='failed';break}
+          lastCompleted=run.completed
+          const selected=pending.slice(0,2)
+          this.manager.enqueue(this.key(item),{automatic:true,item,episodeId:null,model,selected,assetRevision:source.assetRevision,duration:source.duration,currentTime:selected[0].start,templateRevision:model.geometryRevision,tracks:item.getTrackList(null),requestIds:selected.map(u=>u.id)},5)
+          while(!this.manager.closed && (this.manager.jobs.has(this.key(item)) || this.manager.activeJob?.key===this.key(item)))await new Promise(resolve=>setTimeout(resolve,100))
+          if((await this.manager.sourceEnvelope(item.getTrackList(null))).assetRevision!==source.assetRevision){run.state='source-changed';break}
+        }
+        if(this.manager.closed)run.state='cancelled'
+      }catch{run.state='failed'}
+    })
+    return run
   }
   async profile(item, user) {
     const preference = (await this.preference(item, user)) || { enabled: false, introText: '', outroText: '', revision: '' }
     const record = await this.manager.read(this.key(item)),
       budget = (await this.manager.read('auto-budget-' + hash(item.id))) || {}
+    const manual = await this.manager.read(this.manager.key(item.id, null))
+    const manualAvailable = manual?.origin === 'manual' && manual.enabled && manual.segments?.some(s => s.reviewStatus === 'approved') && manual.assetRevision === (await this.manager.sourceEnvelope(item.getTrackList(null))).assetRevision
     return {
       version: 1,
       ...preference,
-      state: !this.configured ? 'unavailable' : record?.state || 'idle',
+      bookSettings: await this.bookSettings(item),
+      canEdit: !!user?.canUpdate,
+      state: manualAvailable ? 'reliable-markers' : !this.configured ? 'unavailable' : record?.state || 'idle',
       patternRevision: record?.patternRevision || '',
       provider: 'local',
       canConfigureLLM: !!user?.isAdminOrUp,
@@ -63,10 +128,11 @@ class AutomaticBookManager {
       }
       return preference
     })
-    if (preference.enabled && this.configured) {
+    if (preference.enabled && this.configured && (await this.bookSettings(item)).enabled) {
       const tracks = item.getTrackList(null),
         source = await this.manager.sourceEnvelope(tracks)
-      this.schedule(item, null, 0, source)
+      const manual = await this.manager.read(this.manager.key(item.id, null))
+      if (!(manual?.origin === 'manual' && manual.enabled && manual.assetRevision === source.assetRevision)) this.schedule(item, null, 0, source)
     }
     return this.profile(item, user)
   }
@@ -81,8 +147,11 @@ class AutomaticBookManager {
     return selected
   }
   async manifest(item, user, episodeId, currentTime, source) {
-    const preference = await this.preference(item, user)
+    let preference = await this.preference(item, user)
     if (!preference) return null
+    const book = await this.bookSettings(item)
+    if (book.revision) preference = { ...preference, introText: book.introText, outroText: book.outroText, revision: hash([preference.revision, book.revision]) }
+    if (!book.enabled) preference = { ...preference, enabled: false, revision: hash([preference.revision, book.enabled]) }
     const empty = { version: 1, assetRevision: source.assetRevision, duration: source.duration, enabled: false, state: 'unknown', manifestRevision: hash([preference.revision, source.assetRevision]), segments: [], origin: 'automatic', automatic: { enabled: preference.enabled } }
     if (!preference.enabled || !this.configured) return empty
     const key = this.key(item),

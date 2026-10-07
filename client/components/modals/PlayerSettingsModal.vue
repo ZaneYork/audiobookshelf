@@ -2,6 +2,7 @@
   <modals-modal v-model="show" name="player-settings" :width="500" :height="'unset'">
     <div ref="container" class="w-full rounded-lg bg-bg box-shadow-md overflow-y-auto overflow-x-hidden p-4" style="max-height: 80vh; min-height: 40vh">
       <h3 class="text-xl font-semibold mb-8">{{ $strings.HeaderPlayerSettings }}</h3>
+      <boundaries-playback-toggle v-if="streamBookId" :item-id="streamBookId" />
       <div class="flex items-center mb-4">
         <ui-toggle-switch v-model="useChapterTrack" @input="setUseChapterTrack" />
         <div class="pl-4">
@@ -44,6 +45,7 @@ export default {
     }
   },
   computed: {
+    streamBookId() { const item = this.$store.state.streamLibraryItem; return item?.mediaType === 'book' ? item.id : null },
     show: {
       get() {
         return this.value

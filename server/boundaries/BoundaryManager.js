@@ -20,6 +20,7 @@ class BoundaryManager {
     this.writes = new Map()
     this.generations = new Map()
     this.llm = new (require('./LlmSettings').LlmSettings)(this)
+    this.intelligence = this.llm // One persisted connection, including the existing saved key.
     this.sourceIdentity = new (require('./SourceIdentity').SourceIdentity)(this)
     this.automatic = new (require('./AutomaticBookManager').AutomaticBookManager)(this, options.autoAsr || { binary: process.env.ABS_BOUNDARY_ASR_BINARY, model: process.env.ABS_BOUNDARY_ASR_MODEL, ffmpeg: options.ffmpeg, language: process.env.ABS_BOUNDARY_ASR_LANGUAGE,
       tiered: process.env.ABS_BOUNDARY_FUNASR_PYTHON && process.env.ABS_BOUNDARY_FUNASR_WORKER && process.env.ABS_BOUNDARY_FUNASR_MODELS ? { python: process.env.ABS_BOUNDARY_FUNASR_PYTHON, worker: process.env.ABS_BOUNDARY_FUNASR_WORKER, modelsRoot: process.env.ABS_BOUNDARY_FUNASR_MODELS } : null })
@@ -85,9 +86,19 @@ class BoundaryManager {
   async get(item, episodeId = null, priority = 10, currentTime = 0, review = false, user = null) {
     const tracks = item.getTrackList(episodeId),
       { assetRevision, duration } = await this.sourceEnvelope(tracks, currentTime, review)
-    if (!review) {
-      const manual = await this.read(this.key(item.id, episodeId))
-      if (manual?.origin === 'manual' && manual.enabled && manual.assetRevision === assetRevision) return manual
+    {
+      let manual = await this.read(this.key(item.id, episodeId))
+      if (manual?.origin === 'manual' && manual.assetRevision === assetRevision && (review || manual.enabled)) {
+        if (review) return manual
+        if (manual.chapterEdits && item.mediaType === 'book') { const snapshot=await require('./ChapterReview').snapshot(this,item,manual,episodeId);manual={...manual,segments:snapshot.segments,manifestRevision:snapshot.manifestRevision} }
+        if (user && !episodeId && item.mediaType === 'book') {
+          const preference = await this.automatic.preference(item, user)
+          const book = await this.automatic.bookSettings(item)
+          const enabled = preference?.enabled === true && book.enabled
+          return { ...manual, enabled, manifestRevision: hash([manual.manifestRevision, preference?.revision || '', book.revision, enabled]), automatic: { enabled: preference?.enabled === true } }
+        }
+        return manual
+      }
     }
     if (!review && user) {
       const automatic = await this.automatic.manifest(item, user, episodeId, currentTime, { assetRevision, duration })
@@ -126,6 +137,7 @@ class BoundaryManager {
       if (latest?.assetRevision === assetRevision) {
         result.templateRevision = latest.templateRevision
         result.analyzedFileIds = latest.analyzedFileIds
+        if(latest.chapterEdits)result.chapterEdits = latest.chapterEdits
       }
       return result
     })

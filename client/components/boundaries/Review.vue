@@ -1,141 +1,100 @@
 <template>
-  <section v-if="canManage" class="boundary-review" aria-label="Intro and outro review">
-    <button type="button" :aria-expanded="open" @click="toggle">Review intro / outro skips</button>
-    <div v-if="open">
-      <p>Advanced manual overrides. Automatic book mode does not require reviewing every track. Chapter gaps are never treated as skips.</p>
-      <p role="status" aria-live="polite">{{ message }}</p>
-      <p v-if="error" role="alert">{{ error }}</p>
-      <button type="button" :disabled="busy" @click="reload">Reload candidates</button>
-      <template v-if="draft">
-        <p v-if="!analysisEnabled">Background template matching is disabled on this server. You can still add and review intervals manually.</p>
-        <p>State: {{ draft.state }} · {{ draft.segments.length }} intervals · {{ draft.duration.toFixed(2) }} seconds</p>
-        <label><input v-model="draft.enabled" type="checkbox" :disabled="busy || conflict" /> Enable approved skips for this item</label>
-        <p>Only approved intervals run. Unready recognition continues normal playback. Direct and offline playback are supported; automatic HLS / Cast skips remain unavailable.</p>
-        <fieldset :disabled="busy || conflict">
-          <legend>Add a reviewed interval or reference template (seconds in the source file)</legend>
-          <label>Source file <select aria-label="Source file" v-model="fileId"><option v-for="file in files" :key="file.fileId" :value="file.fileId">{{ file.filename }}</option></select></label>
-          <label>Type <select v-model="kind"><option value="intro">Intro</option><option value="outro">Outro</option></select></label>
-          <label>Start <input v-model.number="start" type="number" min="0" step="0.01" /></label>
-          <label>End <input v-model.number="end" type="number" min="0" step="0.01" /></label>
-          <button type="button" @click="previewFile">Listen (up to 30 seconds)</button>
-          <button type="button" @click="add">Add interval</button>
-          <button type="button" :disabled="!analysisEnabled" @click="template">Use as reference template</button>
-        </fieldset>
-        <audio v-if="previewUrl" ref="audio" controls :src="previewUrl" aria-label="Source audition" />
-        <div v-for="segment in pageSegments" :key="segment.id" class="boundary-row">
-          <label>Type <select v-model="segment.kind" :disabled="busy || conflict"><option value="intro">Intro</option><option value="outro">Outro</option></select></label>
-          <label>Start (book / episode seconds) <input v-model.number="segment.start" type="number" min="0" :max="draft.duration" step="0.01" :disabled="busy || conflict" /></label>
-          <label>End <input v-model.number="segment.end" type="number" min="0" :max="draft.duration" step="0.01" :disabled="busy || conflict" /></label>
-          <label>Review <select aria-label="Review status" v-model="segment.reviewStatus" :disabled="busy || conflict"><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select></label>
-          <span v-if="segment.evidence">Template match {{ Number(segment.evidence.score).toFixed(3) }} (needs review)</span>
-          <button type="button" :disabled="busy || conflict" @click="previewSegment(segment, false)">Listen to start</button>
-          <button type="button" :disabled="busy || conflict" @click="previewSegment(segment, true)">Listen to end</button>
-          <button type="button" :disabled="busy || conflict" @click="remove(segment)">Remove</button>
-        </div>
-        <nav v-if="draft.segments.length > pageSize" aria-label="Review pages">
-          <button type="button" :disabled="page === 0" @click="page--">Previous</button>
-          <span>{{ page + 1 }} / {{ Math.ceil(draft.segments.length / pageSize) }}</span>
-          <button type="button" :disabled="(page + 1) * pageSize >= draft.segments.length" @click="page++">Next</button>
-        </nav>
-        <button type="button" :disabled="busy || conflict || !dirty" @click="save()">Save review</button>
-        <button type="button" :disabled="busy || !dirty" @click="discard">Undo unsaved edits</button>
-        <button type="button" :disabled="busy || conflict || !previous" @click="undoSave">Undo last save</button>
-      </template>
+  <div>
+  <boundaries-episode-review v-if="episodeId" :item-id="itemId" :episode-id="episodeId" />
+  <section v-if="canManage && !episodeId" class="boundary-review" :aria-label="$strings.BoundaryHeader">
+    <div class="flex items-center justify-between flex-wrap gap-2 mb-4">
+      <ui-btn :disabled="busy || running || !!editing" @click="recognize">{{ $strings.BoundaryRecognize }}</ui-btn>
+      <span class="text-sm text-gray-400" role="status" aria-live="polite">{{ runLabel }}</span>
+    </div>
+    <p v-if="error" class="text-red-400 my-2" role="alert">{{ error }}</p>
+    <template v-if="manifest">
+      <div class="flex items-center justify-between gap-2 mb-3">
+        <input v-model="search" type="search" class="chapter-search" :aria-label="$strings.BoundaryFindChapter" :placeholder="$strings.BoundaryFindChapter" />
+        <span class="text-sm text-gray-400 whitespace-nowrap">{{ filtered.length }} {{ $strings.BoundaryChapters }}</span>
+      </div>
+      <p v-if="manifest.chapterModel === 'tracks'" class="text-xs text-gray-400 mb-3">{{ $strings.BoundaryTrackFallback }}</p>
+      <div class="chapter-heading text-xs uppercase text-gray-400"><span>{{ $strings.BoundaryChapterList }}</span><span>{{ $strings.BoundaryIntro }} / {{ $strings.BoundaryOutro }}</span></div>
+      <ol class="chapter-markers" :aria-label="$strings.BoundaryChapterList">
+        <li v-for="chapter in visible" :key="chapter.id" class="chapter-row" :data-chapter-id="chapter.id">
+          <div class="chapter-summary">
+            <div class="chapter-title"><span class="text-gray-400 mr-2">{{ chapter.number }}</span><span>{{ chapter.title || chapter.sourceName || $strings.BoundaryChapterList }}</span><div class="text-xs text-gray-400 mt-1">{{ time(chapter.start) }} · {{ time(chapter.end-chapter.start) }}</div></div>
+            <div class="chapter-boundaries text-sm"><div>{{ $strings.BoundaryIntro }} <span class="font-mono">{{ ranges(chapter, 'intro') }}</span></div><div>{{ $strings.BoundaryOutro }} <span class="font-mono">{{ ranges(chapter, 'outro') }}</span></div><span class="text-xs text-gray-400">{{ $strings['BoundaryChapterState_' + chapter.recognitionState] }}</span></div>
+            <div class="chapter-actions"><ui-btn small :disabled="busy" @click="edit(chapter)">{{ $strings.ButtonEdit }}</ui-btn><ui-btn small :disabled="busy" @click="assist(chapter)">{{ $strings.BoundaryAssist }}</ui-btn></div>
+          </div>
+          <div v-if="editing === chapter.id" class="chapter-edit mt-3">
+            <p class="text-xs text-gray-400 mb-2">{{ $strings.BoundaryChapterSeconds }}</p>
+            <div v-for="(interval,index) in draft" :key="index" class="interval-edit">
+              <span class="text-sm">{{ $strings[interval.kind === 'intro' ? 'BoundaryIntro' : 'BoundaryOutro'] }}</span>
+              <label class="text-xs">{{ $strings.BoundaryStart }}<input v-model="interval.start" type="number" min="0" :max="chapter.end-chapter.start" step="0.01" :disabled="busy" /></label>
+              <label class="text-xs">{{ $strings.BoundaryEnd }}<input v-model="interval.end" type="number" min="0" :max="chapter.end-chapter.start" step="0.01" :disabled="busy" /></label>
+            </div>
+            <div class="flex gap-2 mt-3"><ui-btn small :disabled="busy" @click="save(chapter)">{{ $strings.ButtonSave }}</ui-btn><ui-btn small :disabled="busy" @click="cancel">{{ $strings.ButtonCancel }}</ui-btn></div>
+          </div>
+        </li>
+      </ol>
+      <p v-if="!filtered.length" class="my-4 text-sm text-gray-400">{{ $strings.BoundaryNoMatchingChapters }}</p>
+      <nav v-if="filtered.length > pageSize" class="flex items-center justify-center gap-3 my-4" :aria-label="$strings.BoundaryChapterPages"><ui-btn small :disabled="page === 0 || busy" @click="page--">{{ $strings.ButtonPrevious }}</ui-btn><span class="text-sm">{{ page+1 }} / {{ Math.ceil(filtered.length/pageSize) }}</span><ui-btn small :disabled="(page+1)*pageSize >= filtered.length || busy" @click="page++">{{ $strings.ButtonNext }}</ui-btn></nav>
+    </template>
+    <div v-if="assistance" class="assistance-overlay" @click.self="closeAssist" @keydown.esc.stop="closeAssist">
+      <div ref="assistance" role="dialog" aria-modal="true" tabindex="-1" :aria-label="$strings.BoundaryAssist" class="assistance-dialog bg-primary rounded-lg shadow-xl p-4">
+        <div class="flex items-start justify-between gap-3 mb-3"><h3 class="font-semibold break-words">{{ assistance.chapter.title || assistance.chapter.sourceName }}</h3><ui-btn small @click="closeAssist">{{ $strings.ButtonClose }}</ui-btn></div>
+        <p class="text-xs text-gray-400 mb-3">{{ $strings.BoundaryChapterSeconds }}</p>
+        <div class="flex flex-wrap gap-2 mb-3"><ui-btn v-for="kind in ['intro','outro']" :key="kind" small :disabled="busy" @click="listen(assistance.chapter,kind)">{{ $strings.BoundaryListen }} · {{ $strings[kind === 'intro' ? 'BoundaryIntro' : 'BoundaryOutro'] }}</ui-btn></div>
+        <audio v-if="previewUrl" ref="audio" controls :src="previewUrl" :aria-label="$strings.BoundaryAudition" class="w-full mb-3" />
+        <p v-if="assistance.loading" role="status">{{ $strings.BoundaryChapterState_pending }}</p>
+        <p v-if="!assistance.loading && !assistance.transcripts.length" class="text-sm text-gray-400">{{ $strings.BoundaryNoTranscript }}</p>
+        <article v-for="(row,index) in assistance.transcripts" :key="index" class="py-3 border-t border-gray-600"><div class="text-xs text-gray-400 break-words">{{ row.modelId || row.provider || 'ASR' }} · {{ time(row.start-assistance.chapter.start) }}–{{ time(row.end-assistance.chapter.start) }}</div><p class="text-sm whitespace-pre-wrap break-words my-2">{{ row.text }}</p><details v-if="row.words && row.words.length"><summary class="text-sm cursor-pointer">{{ $strings.BoundaryWordTimes }}</summary><div class="text-xs font-mono break-words mt-2"><span v-for="(word,i) in row.words" :key="i">{{ time(word.start-assistance.chapter.start) }} {{ word.word || word.text }} · </span></div></details></article>
+        <details v-if="assistance.evidence.length" class="mt-3"><summary class="text-sm cursor-pointer">{{ $strings.BoundaryEvidence }}</summary><pre class="text-xs whitespace-pre-wrap break-words mt-2">{{ JSON.stringify(assistance.evidence,null,2) }}</pre></details>
+      </div>
     </div>
   </section>
+  </div>
 </template>
 <script>
-const copy = value => JSON.parse(JSON.stringify(value))
 export default {
-  props: { itemId: { type: String, required: true }, episodeId: { type: String, default: null } },
-  data() { return { open: false, busy: false, analysisEnabled: false, draft: null, saved: null, previous: null, files: [], fileId: '', kind: 'intro', start: 0, end: 3, page: 0, pageSize: 20, error: '', message: '', conflict: false, previewUrl: null, generation: 0 } },
+  props: { embedded: Boolean, itemId: { type: String, required: true }, episodeId: { type: String, default: null } },
+  data() { return { manifest: null, busy: false, error: '', search: '', page: 0, pageSize: 20, editing: '', draft: [], editRevision: '', assistance: null, previewUrl: null, generation: 0, poll: null } },
   computed: {
-    canManage() { return !!this.$store.getters['user/getIsAdminOrUp'] && !!this.$store.getters['user/getUserCanUpdate'] && !this.itemId.startsWith('local') },
+    canManage() { return !!this.$store.getters['user/getUserCanUpdate'] && !this.itemId.startsWith('local') },
     endpoint() { return `/api/items/${encodeURIComponent(this.itemId)}` },
-    query() { return this.episodeId ? `?episode=${encodeURIComponent(this.episodeId)}` : '' },
-    dirty() { return this.draft && this.saved && JSON.stringify(this.draft) !== JSON.stringify(this.saved) },
-    pageSegments() { return this.draft.segments.slice(this.page * this.pageSize, (this.page + 1) * this.pageSize) }
+    running() { return this.manifest?.recognition?.state === 'running' },
+    runLabel() { const run=this.manifest?.recognition; return run ? `${this.$strings['BoundaryRun_' + run.state] || this.$strings.BoundaryRun_idle} · ${run.completed}/${run.total}` : '' },
+    rows() { return (this.manifest?.logicalChapters || []).map((row,index)=>({...row,number:index+1})) },
+    filtered() { const query=this.search.trim().toLocaleLowerCase(); return this.rows.filter(row=>!query || `${row.number} ${row.title} ${row.sourceName}`.toLocaleLowerCase().includes(query)) },
+    visible() { return this.filtered.slice(this.page*this.pageSize,(this.page+1)*this.pageSize) },
+    byChapter() { const map=new Map(this.rows.map(c=>[c.id,[]])); const rows=this.rows; for(const s of this.manifest?.segments || []){let lo=0,hi=rows.length;while(lo<hi){const mid=(lo+hi)>>1;if(rows[mid].start<=s.start)lo=mid+1;else hi=mid}const c=rows[lo-1];if(c && s.start<c.end)map.get(c.id).push(s)}return map }
   },
-  watch: { itemId() { this.reset() }, episodeId() { this.reset() }, canManage(value) { if (!value) this.reset() } },
+  watch: { search() { this.page=0 }, itemId() { this.reset(); this.load() }, canManage() { this.reset(); this.load() } },
   methods: {
-    stopPreview() { if (this.$refs.audio) this.$refs.audio.pause(); if (this.previewUrl) URL.revokeObjectURL(this.previewUrl); this.previewUrl = null },
-    reset() { this.generation++; this.stopPreview(); this.open = false; this.draft = this.saved = this.previous = null; this.busy = false; this.files = []; this.error = ''; this.message = ''; this.conflict = false },
-    async toggle() { if (this.open) { this.open = false; this.stopPreview() } else { this.open = true; if (!this.draft) await this.load() } },
-    async reload() { if (this.dirty && !window.confirm('Discard unsaved review edits and reload?')) return; await this.load() },
-    fail(error) { const status = error.response?.status; this.conflict = status === 409; this.error = this.conflict ? 'Source or review changed. Reload candidates and review again before saving.' : status === 403 ? 'Administrator update permission is required.' : 'Unable to complete this request. Check the interval and server availability.' },
-    async load() {
-      if (!this.canManage) return
-      const generation = ++this.generation; this.busy = true; this.error = ''; this.stopPreview()
-      try {
-        const { data } = await this.$axios.get(this.endpoint + '/boundaries' + this.query + (this.query ? '&' : '?') + 'review=1')
-        if (generation !== this.generation) return
-        this.files = data.sourceFiles || []; this.fileId = this.files[0]?.fileId || ''
-        this.analysisEnabled = data.analysisEnabled === true
-        const { sourceFiles, analysisEnabled, ...manifest } = data
-        this.saved = copy(manifest); this.draft = copy(manifest); this.previous = null; this.page = 0; this.conflict = false
-        this.message = data.state === 'pending' ? 'Analysis is running. Playback continues; reload later to review candidates.' : ''
-      } catch (error) { if (generation === this.generation) this.fail(error) }
-      finally { if (generation === this.generation) this.busy = false }
-    },
-    discard() { this.draft = copy(this.saved); this.page = 0 },
-    add() {
-      const file = this.files.find(f => f.fileId === this.fileId)
-      if (!file || !Number.isFinite(this.start) || !Number.isFinite(this.end) || this.start < 0 || this.end <= this.start || this.end > file.duration) { this.error = 'Choose a valid source-file interval.'; return }
-      this.error = ''; this.draft.segments.push({ id: `manual-${Date.now()}-${Math.random().toString(36).slice(2)}`, kind: this.kind, reviewStatus: 'pending', fileId: file.fileId, start: file.startOffset + this.start, end: file.startOffset + this.end })
-      this.page = Math.floor((this.draft.segments.length - 1) / this.pageSize)
-    },
-    remove(segment) { this.draft.segments.splice(this.draft.segments.indexOf(segment), 1); this.page = Math.min(this.page, Math.max(0, Math.ceil(this.draft.segments.length / this.pageSize) - 1)) },
-    async save(value = this.draft) {
-      if (!this.canManage || this.conflict) return false
-      const generation = this.generation; this.busy = true; this.error = ''
-      try {
-        const before = copy(this.saved)
-        const { data } = await this.$axios.put(this.endpoint + '/boundaries' + this.query, { ...copy(value), expectedManifestRevision: this.saved.manifestRevision })
-        if (generation !== this.generation) return false
-        this.previous = before; this.saved = copy(data); this.draft = copy(data); this.message = 'Review saved. Only enabled, approved intervals can run.'; return true
-      } catch (error) { if (generation === this.generation) this.fail(error); return false }
-      finally { if (generation === this.generation) this.busy = false }
-    },
-    async undoSave() { const previous = this.previous; if (previous && await this.save(previous)) { this.previous = null; this.message = 'Last saved review undone.' } },
-    async template() {
-      this.busy = true; this.error = ''; const generation = this.generation
-      try { await this.$axios.post(this.endpoint + '/boundary-templates' + this.query, { assetRevision: this.saved.assetRevision, fileId: this.fileId, kind: this.kind, start: this.start, end: this.end }); if (generation === this.generation) this.message = 'Reference queued (2–30 seconds required). Reload later; matches still need approval.' }
-      catch (error) { if (generation === this.generation) this.fail(error) }
-      finally { if (generation === this.generation) this.busy = false }
-    },
-    previewFile() { const file = this.files.find(f => f.fileId === this.fileId); return this.audition(file, this.start, Math.min(this.end, this.start + 30)) },
-    previewSegment(segment, tail) {
-      const position = tail ? Math.max(segment.start, segment.end - 5) : segment.start
-      const file = this.files.find(f => position >= f.startOffset && position < f.startOffset + f.duration)
-      if (!file) { this.error = 'Interval is outside the current source.'; return }
-      const start = Math.max(0, position - file.startOffset - 2)
-      return this.audition(file, start, Math.min(file.duration, start + 10))
-    },
-    async audition(file, start, end) {
-      if (!file) return
-      this.stopPreview(); this.busy = true; this.error = ''; const generation = this.generation
-      try {
-        const params = { ...(this.episodeId ? { episode: this.episodeId } : {}), fileId: file.fileId, start, end, assetRevision: this.saved.assetRevision }
-        const { data } = await this.$axios.get(this.endpoint + '/boundary-preview', { params, responseType: 'blob' })
-        if (generation !== this.generation || !this.open) return
-        this.previewUrl = URL.createObjectURL(data); await this.$nextTick(); this.message = 'Source preview ready. Use the audio controls; listening progress is unchanged.'
-      } catch (error) { if (generation === this.generation) this.fail(error) }
-      finally { if (generation === this.generation) this.busy = false }
-    }
+    time(value) { const seconds=Math.max(0,Number(value)||0); const minutes=Math.floor(seconds/60); return `${minutes}:${(seconds%60).toFixed(2).padStart(5,'0')}` },
+    segments(chapter,kind) { return (this.byChapter.get(chapter.id)||[]).filter(s=>s.kind===kind && s.reviewStatus !== 'rejected') },
+    ranges(chapter,kind) { return this.segments(chapter,kind).map(s=>`${this.time(s.start-chapter.start)}–${this.time(s.end-chapter.start)}`).join(', ') || '—' },
+    fail(error) { this.error=error.response?.status===409?this.$strings.BoundarySourceConflict:error.response?.status===403?this.$strings.BoundaryPermission:this.$strings.BoundaryRequestError },
+    async load() { if(!this.canManage || this.episodeId)return;const generation=this.generation;try{const {data}=await this.$axios.get(this.endpoint+'/boundaries?review=1');if(generation===this.generation)this.manifest=data}catch(error){if(generation===this.generation)this.fail(error)} },
+    async recognize() { this.busy=true;this.error='';const generation=this.generation;try{const {data}=await this.$axios.post(this.endpoint+'/boundary-recognize');if(generation===this.generation){this.cancel();if(this.manifest)this.$set(this.manifest,'recognition',data);await this.load()}}catch(error){if(generation===this.generation)this.fail(error)}finally{if(generation===this.generation)this.busy=false} },
+    edit(chapter) { this.error='';this.editing=chapter.id;this.editRevision=chapter.chapterRevision;this.draft=['intro','outro'].flatMap(kind=>{const values=this.segments(chapter,kind);return values.length?values.map(s=>({kind,start:Number((s.start-chapter.start).toFixed(6)),end:Number((s.end-chapter.start).toFixed(6))})):[{kind,start:'',end:''}]}) },
+    cancel() { this.editing='';this.draft=[];this.editRevision='' },
+    async save(chapter) { this.error='';const values={intro:[],outro:[]};for(const interval of this.draft){if(interval.start==='' && interval.end==='')continue;const start=Number(interval.start),end=Number(interval.end);if(interval.start==='' || interval.end==='' || !Number.isFinite(start)||!Number.isFinite(end)||start<0||end<=start||end>chapter.end-chapter.start){this.error=this.$strings.BoundaryInvalidInterval;return}values[interval.kind].push({start,end})}const generation=this.generation;this.busy=true;try{const {data}=await this.$axios.put(this.endpoint+'/boundary-chapter',{chapterId:chapter.id,chapterVersion:chapter.version,assetRevision:this.manifest.assetRevision,expectedChapterRevision:this.editRevision,...values});if(generation===this.generation){this.manifest=data;this.cancel()}}catch(error){if(generation===this.generation)this.fail(error)}finally{if(generation===this.generation)this.busy=false} },
+    async assist(chapter) { this.stopPreview();this.assistance={chapter,loading:true,transcripts:[],evidence:(this.byChapter.get(chapter.id)||[]).map(s=>({kind:s.kind,start:Number((s.start-chapter.start).toFixed(6)),end:Number((s.end-chapter.start).toFixed(6)),evidence:s.evidence}))};await this.$nextTick();this.$refs.assistance?.focus();const generation=this.generation;try{const {data}=await this.$axios.get(this.endpoint+'/boundary-assistance',{params:{chapterId:chapter.id}});if(generation===this.generation && this.assistance?.chapter.id===chapter.id){this.assistance.transcripts=data.transcripts||[];this.assistance.loading=false}}catch(error){if(generation===this.generation){this.fail(error);if(this.assistance)this.assistance.loading=false}} },
+    closeAssist() { this.stopPreview();this.assistance=null },
+    async listen(chapter,kind) { const marks=this.segments(chapter,kind);const position=marks.length?marks[0].start:kind==='intro'?chapter.start:Math.max(chapter.start,chapter.end-8);const part=chapter.parts.find(p=>position>=p.start && position<p.end);if(!part)return;const start=Math.max(part.fileStart,part.fileStart+position-part.start-2),end=Math.min(part.fileEnd,start+10);this.stopPreview();const generation=this.generation;this.busy=true;try{const {data}=await this.$axios.get(this.endpoint+'/boundary-preview',{params:{fileId:part.fileId,start,end,assetRevision:this.manifest.assetRevision},responseType:'blob'});if(generation===this.generation && this.assistance?.chapter.id===chapter.id)this.previewUrl=URL.createObjectURL(data)}catch(error){if(generation===this.generation)this.fail(error)}finally{if(generation===this.generation)this.busy=false} },
+    stopPreview() { this.$refs.audio?.pause();if(this.previewUrl)URL.revokeObjectURL(this.previewUrl);this.previewUrl=null },
+    reset() { this.generation++;this.closeAssist();this.cancel();this.manifest=null;this.search='';this.page=0;this.error='';this.busy=false }
   },
-  beforeDestroy() { this.generation++; this.stopPreview() }
+  mounted() { this.load();this.poll=setInterval(()=>{if(this.running && !this.busy)this.load()},2000) },
+  beforeDestroy() { this.generation++;clearInterval(this.poll);this.stopPreview() }
 }
 </script>
 <style scoped>
-.boundary-review { margin: 1rem 0; padding: .75rem; border: 1px solid currentColor; border-radius: .4rem; font-size: .875rem; }
-.boundary-review p { margin: .5rem 0; }
-.boundary-review button, .boundary-review input, .boundary-review select { border: 1px solid currentColor; border-radius: .25rem; padding: .35rem; margin: .25rem; color: inherit; background: transparent; }
-.boundary-review select option { color: #111; background: #fff; }
-.boundary-review select { max-width: 100%; }
-.boundary-review input[type=number] { width: 7rem; }
-.boundary-review button:disabled { opacity: .45; }
-.boundary-review fieldset { margin: .75rem 0; }
-.boundary-row { padding: .5rem 0; border-top: 1px solid currentColor; }
-.boundary-review label { display: inline-block; }
-.boundary-review audio { width: 100%; }
+.chapter-search { min-width: 0; width: 20rem; max-width: 100%; border: 1px solid #666; border-radius: .25rem; padding: .45rem .6rem; background: var(--color-primary); color: inherit; }
+.chapter-heading { display:flex;justify-content:space-between;padding:.5rem 0;border-bottom:1px solid #555; }
+.chapter-row { padding:.9rem 0;border-bottom:1px solid #555; }
+.chapter-summary { display:grid;grid-template-columns:minmax(0,1fr) minmax(11rem,auto) auto;gap:.7rem;align-items:center; }
+.chapter-title { min-width:0;overflow-wrap:anywhere; }
+.chapter-actions { display:flex;gap:.3rem;flex-wrap:wrap; }
+.interval-edit { display:grid;grid-template-columns:3rem minmax(0,1fr) minmax(0,1fr);gap:.5rem;align-items:center;margin:.4rem 0; }
+.interval-edit input { display:block;width:100%;max-width:9rem;color:inherit;background:var(--color-primary);border:1px solid #666;border-radius:.25rem;padding:.35rem; }
+.assistance-overlay { position:fixed;inset:0;z-index:90;background:#000a;display:flex;align-items:center;justify-content:center;padding:1rem; }
+.assistance-dialog { width:38rem;max-width:100%;max-height:85vh;overflow:auto; }
+@media(max-width:600px) { .chapter-summary { grid-template-columns:minmax(0,1fr) auto; }.chapter-title { grid-column:1/-1; }.chapter-heading { gap:.5rem; }.chapter-boundaries { min-width:0; }.chapter-actions { flex-direction:column; } }
 </style>

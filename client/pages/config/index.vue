@@ -1,7 +1,7 @@
 <template>
   <div>
     <app-settings-content :header-text="$strings.HeaderSettings">
-      <p class="mb-4"><nuxt-link to="/config/boundaries" class="underline">智能标注模型：统一配置服务器的地址、协议、模型和密钥</nuxt-link></p>
+      <p class="mb-4"><nuxt-link to="/config/intelligence" class="underline">{{ $strings.IntelligenceModels }}</nuxt-link></p>
       <div class="lg:flex">
         <div class="flex-1">
           <div class="pt-4">
