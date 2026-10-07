@@ -177,13 +177,13 @@ class BookRecognitionWorkflow {
       const attemptKey=hash([stamp(c),row.key]);attempted.add(attemptKey)
       if(!edge?.full||!Matcher.validTranscript(edge.full,unit)||!edge?.confirmation){
         await this.persist(item,c,rows.map(r=>r.key===row.key?{...r,status:'transcribing'}:r),'running',round)
-        let replacement=null;try{replacement=await this.adapter.transcribe(item,unit,c.source,row.kind,edge)}catch{reasons.set(row.key,'transcription-unavailable-or-budget')}
+        let replacement=null;try{replacement=await this.adapter.transcribe(item,unit,c.source,row.kind,edge)}catch{reasons.set(row.key,'transcription-unavailable-or-budget');continue}
         if(replacement && hash(replacement)!==hash(edge||null)){await this.saveEdge(item,c,replacement);continue}
-        reasons.set(row.key,'missing-aligned-independent-evidence');continue
+        reasons.set(row.key,this.adapter.cacheOnly?'transcription-skipped-cache-only':'missing-aligned-independent-evidence');continue
       }
       await this.persist(item,c,rows.map(r=>r.key===row.key?{...r,status:'model-needed'}:r),'running',round)
       let answer;try{answer=await this.adapter.decide(payload)}catch{reasons.set(row.key,'model-unavailable-or-invalid-response');continue}
-      if(!answer){reasons.set(row.key,'model-cache-or-connection-unavailable');continue}
+      if(!answer){reasons.set(row.key,this.adapter.cacheOnly?'model-cache-miss-cache-only':'model-cache-or-connection-unavailable');continue}
       try{const result=await this.actions(item,user,c,row,payload,answer,none);if(result.stale){attempted.delete(attemptKey);continue}reasons.set(row.key,result.reason)}catch(error){if(error.status===409)continue;reasons.set(row.key,'action-rejected:'+error.message.slice(0,120))}
     }
     c=await this.manager.albumRules.context(item);evaluated=this.manager.albumRules.evaluate(c.state.rules,c);await this.commitHits(item,c,evaluated)

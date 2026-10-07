@@ -38,6 +38,24 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   corpus.edges[0].full.words=[];corpus.edges[1].confirmation=null;await manager.write('album-rule-corpus-'+hash(item.id),corpus)
   const result=await run();assert.equal(result.state,'partial');assert.equal(result.counts.none,0);assert.equal(result.completed,0);assert.ok(result.rows.every(r=>r.status==='unresolved'));assert.ok(result.rows.some(r=>r.reason==='missing-aligned-independent-evidence'))
  })
+ it('connects the one-click controller through the production model adapter, rule learning and full rescans with a local model fixture',async()=>{
+  const modelInputs=[];manager.intelligence.context=async()=>({identity:{fixture:'local-only'},completeJSON:async request=>{const input=JSON.parse(request.messages[1].content);modelInputs.push(input);if(input.target.kind==='outro')return answer(input,'body');if(input.target.key==='2-intro'){const result=answer(input,'intro');result.actions[0].full.lastWord=alternate.length-1;result.actions[0].confirmation.lastWord=alternate.length-1;return result}return answer(input,'intro')}})
+  manager.bookRecognition=new BookRecognitionWorkflow(manager,{adapter:new BookRecognitionAdapter(manager)})
+  const module=require('../../../server/boundaries/BoundaryManager'),original=module.getBoundaryManager,controller=require('../../../server/controllers/LibraryItemController');let accepted
+  module.getBoundaryManager=()=>manager
+  try{await controller.recognizeBoundaries({user,libraryItem:item},{status(code){assert.equal(code,202);return this},json(value){accepted=value}})}finally{module.getBoundaryManager=original}
+  assert.equal(accepted.state,'running');await manager.bookRecognition.wait(item)
+  const state=await manager.bookRecognition.status(item,source,model),context=await manager.albumRules.context(item)
+  assert.equal(state.state,'complete');assert.deepEqual(state.counts,{present:3,none:3,manual:0,unresolved:0,conflict:0});assert.equal(context.state.rules.length,2);assert.equal(modelInputs.length,7);assert.ok(!modelInputs.some(i=>i.target.key==='1-intro'));assert.ok(modelInputs.find(i=>i.target.key==='2-intro').rules.length>0)
+  const before=modelInputs.length;await run();assert.equal(modelInputs.length,before)
+ })
+ it('distinguishes deliberately skipped cache-only stages from ASR failure or a provider connection failure',async()=>{
+  corpus.edges[0].confirmation=null;await manager.write('album-rule-corpus-'+hash(item.id),corpus);manager.intelligence.context=()=>{throw Error('Provider must never be resolved')};manager.bookRecognition=new BookRecognitionWorkflow(manager,{adapter:new BookRecognitionAdapter(manager,{cacheOnly:true})})
+  const state=await run();assert.equal(state.reason,'no-progress-resumable');assert.equal(state.rows.find(r=>r.key==='0-intro').reason,'transcription-skipped-cache-only');assert.equal(state.rows.find(r=>r.key==='1-intro').reason,'model-cache-miss-cache-only');assert.equal(state.counts.none,0)
+ })
+ it('preserves an actual transcription exception instead of overwriting it as unattempted missing evidence',async()=>{
+  corpus.edges[0].confirmation=null;await manager.write('album-rule-corpus-'+hash(item.id),corpus);adapter.transcribe=async()=>{throw Error('Local synthetic decode failure')};const state=await run();assert.equal(state.rows.find(r=>r.key==='0-intro').reason,'transcription-unavailable-or-budget')
+ })
  it('reuses an independently reviewed same-album acoustic template before ASR/model work and withdraws it when the rule is removed',async()=>{
   const Edge=require('../../../server/boundaries/SemanticEdgeAnnotation'),text=opening+'欢迎点击订阅收听精彩内容',sourceEdge=corpus.edges.find(e=>e.key==='0-intro'),target=corpus.edges.find(e=>e.key==='1-intro'),opposite=corpus.edges.find(e=>e.key==='1-outro')
   for(const edge of [sourceEdge,target]){edge.full.words=[...word(text,1),...word('故事正文继续完整保留',6)];if(edge.confirmation)edge.confirmation.words=structuredClone(edge.full.words)}
