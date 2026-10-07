@@ -52,7 +52,7 @@ class BookRecognitionWorkflow {
     const byKey=new Map(evaluation.rows.map(r=>[r.unitId+':'+r.kind,r])),edges=new Map(c.corpus.edges.map(e=>[e.unitId+':'+e.kind,e]))
     return c.model.units.flatMap(unit=>['intro','outro'].map(kind=>{
       const found=byKey.get(unit.id+':'+kind),edge=edges.get(unit.id+':'+kind),locked=c.manual?.chapterEdits?.[unit.chapterId]===unit.version
-      const row={key:edge?.key||hash([unit.id,kind]),unitId:unit.id,chapterId:unit.chapterId,kind,status:locked?'manual-locked':found?.status==='matched'?'present':found?.status==='conflict'?'conflict':'unresolved',reason:found?.reason||(!edge?'transcript-not-ready':'no-safe-rule-hit'),ruleAttempts:found?.ruleAttempts||[],match:found?.match||null}
+      const row={key:edge?.key||hash([unit.id,kind]),unitId:unit.id,chapterId:unit.chapterId,kind,status:locked?'manual-locked':found?.status==='matched'?'present':found?.status==='conflict'?'conflict':'unresolved',reason:locked?'manual-locked':found?.status==='matched'?null:found?.reason||(!edge?'transcript-not-ready':'no-safe-rule-hit'),ruleAttempts:found?.ruleAttempts||[],match:found?.match||null}
       if(locked && found?.status==='manual-protected')row.reason='manual-rule-conflict'
       if(!locked && row.status!=='present' && none.get(row.key)?.stamp===stamp(c)){row.status='none';row.reason=none.get(row.key).reason;row.evidence=none.get(row.key).evidence}
       return row

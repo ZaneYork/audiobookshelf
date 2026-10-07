@@ -190,6 +190,12 @@ class AlbumRules {
     const segments=[...base.filter(s=>!removed.has(s)),...added.filter(s=>!removed.has(s))].sort((a,b)=>a.start-b.start)
     return {...manifest,segments,manifestRevision:hash([manifest.assetRevision,manifest.enabled,segments,state.revision]),albumRuleRevision:state.revision}
   }
+  async playbackManifest(item,source,user){
+    const manifest=await this.overlay(item,{version:1,...source,enabled:false,state:'unknown',segments:[],manifestRevision:'',origin:'automatic'})
+    if(!manifest.segments.length)return null
+    const preference=await this.manager.automatic.preference(item,user),book=await this.manager.automatic.bookSettings(item),enabled=preference?.enabled===true&&book.enabled
+    return {...manifest,state:'ready',enabled,automatic:{enabled:preference?.enabled===true},manifestRevision:hash([manifest.manifestRevision,preference?.revision||'',book.revision,enabled])}
+  }
   async matchCurrent(item,unit,assetRevision,kind,full,makeConfirmation){
     const state=await this.manager.read(this.key(item)),model=Review.chapters(item)
     if(state?.assetRevision!==assetRevision || state.geometryRevision!==model.geometryRevision || state.engineVersion!==Matcher.VERSION)return null

@@ -106,6 +106,7 @@ class BoundaryManager {
       }
     }
     if (!review && user) {
+      if(item.mediaType==='book'&&!episodeId){const cached=await this.albumRules.playbackManifest(item,{assetRevision,duration},user);if(cached)return cached}
       const automatic = await this.automatic.manifest(item, user, episodeId, currentTime, { assetRevision, duration })
       if (automatic) return item.mediaType==='book' && !episodeId ? this.albumRules.overlay(item,automatic) : automatic
     }

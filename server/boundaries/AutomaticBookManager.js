@@ -132,7 +132,8 @@ class AutomaticBookManager {
       const tracks = item.getTrackList(null),
         source = await this.manager.sourceEnvelope(tracks)
       const manual = await this.manager.read(this.manager.key(item.id, null))
-      if (!(manual?.origin === 'manual' && manual.enabled && manual.assetRevision === source.assetRevision)) this.schedule(item, null, 0, source)
+      const ruleManifest=this.manager.albumRules && await this.manager.albumRules.playbackManifest(item,source,user)
+      if (!(manual?.origin === 'manual' && manual.enabled && manual.assetRevision === source.assetRevision) && !ruleManifest) this.schedule(item, null, 0, source)
     }
     return this.profile(item, user)
   }

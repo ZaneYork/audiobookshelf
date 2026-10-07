@@ -29,7 +29,7 @@ describe('One-click book recognition, versioned rules and resumable edge states'
  it('learns a complete representative once, scans all chapters locally, and explicitly resolves body without calling a model per matching track',async()=>{
   adapter.decide=async input=>{calls.push(input);if(input.target.kind==='outro')return answer(input,'body');if(input.target.key==='2-intro')return {version:1,inputId:input.inputId,actions:[{type:'annotate',key:input.target.key,full:annotation(input.target.full.annotationInput,'intro',0,alternate.length-1),confirmation:annotation(input.target.confirmation.annotationInput,'intro',0,alternate.length-1)}]};return answer(input,'intro')}
   const result=await run();assert.equal(result.state,'complete');assert.equal(result.completed,6);assert.deepEqual(result.counts,{present:3,none:3,manual:0,unresolved:0,conflict:0})
-  assert.equal(calls.filter(c=>c.target.key==='1-intro').length,0);assert.ok(calls.find(c=>c.target.key==='2-intro').rules.length>=1)
+  assert.equal(calls.filter(c=>c.target.key==='1-intro').length,0);assert.ok(calls.find(c=>c.target.key==='2-intro').rules.length>=1);assert.ok(result.rows.filter(r=>r.status==='present').every(r=>r.reason===null),'matched rows must not retain a failure reason')
   const saved=await manager.albumRules.context(item);assert.equal(saved.state.hits.length,3);assert.ok(saved.state.hits.every(h=>h.ruleVersion===1&&h.evidence.independentConfirmed))
   const before=calls.length;await run();assert.equal(calls.length,before,'resolved cache must not repeat model work')
   const manifest=await Review.snapshot(manager,item,await manager.read(manager.key(item.id)));assert.equal(manifest.logicalChapters[0].edgeStates.outro.status,'none')
@@ -74,6 +74,14 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   const p=await manager.albumRules.preview(item,{expectedRevision:state.revision,rules:[]});await manager.albumRules.apply(item,{previewId:p.previewId})
   const withdrawn=await manager.albumRules.overlay(item,overlay);assert.equal(withdrawn.segments.length,0)
   const changedStatus=await manager.bookRecognition.status(item,source,model);assert.equal(changedStatus.state,'partial');assert.equal(changedStatus.counts.present,0);assert.equal(changedStatus.reason,'versions-changed-resumable')
+ })
+ it('delivers cached rule hits to an opted-in reader without a manual manifest, configured ASR, or a second analysis job',async()=>{
+  corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus);await run();await fs.rm(manager.file(manager.key(item.id)))
+  let scheduled=0;manager.automatic.schedule=()=>{scheduled++;throw Error('Cached rule hits must not schedule new analysis')};manager.automatic.manifest=()=>{throw Error('Cached hits must bypass the legacy analysis gate')}
+  const reader={id:'reader'},other={id:'other-reader'};await manager.automatic.setPreference(item,reader,{enabled:true})
+  const ready=await manager.get(item,null,10,0,false,reader);assert.equal(ready.enabled,true);assert.equal(ready.state,'ready');assert.equal(ready.segments.length,2);assert.equal(scheduled,0)
+  assert.equal((await manager.get(item,null,10,0,false,other)).enabled,false)
+  await manager.automatic.setBookSettings(item,{canUpdate:true},{enabled:false,expectedRevision:''});assert.equal((await manager.get(item,null,10,0,false,reader)).enabled,false)
  })
  it('rechecks every prior rule hit after an in-loop modification, and includes the complete versioned rules in subsequent representative inputs',async()=>{
   corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true},{id:'alternate-ref',albumId:item.id,unitId:model.units[2].id,kind:'intro',text:alternate,duration:alternate.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus)
