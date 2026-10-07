@@ -81,6 +81,7 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   const reader={id:'reader'},other={id:'other-reader'};await manager.automatic.setPreference(item,reader,{enabled:true})
   const ready=await manager.get(item,null,10,0,false,reader);assert.equal(ready.enabled,true);assert.equal(ready.state,'ready');assert.equal(ready.segments.length,2);assert.equal(scheduled,0)
   assert.equal((await manager.get(item,null,10,0,false,other)).enabled,false)
+  await fs.rm(manager.file(manager.bookRecognition.key(item)));const review=await Review.snapshot(manager,item,await manager.get(item,null,10,0,true,reader));assert.equal(review.logicalChapters[0].edgeStates.intro.status,'present');assert.equal(review.logicalChapters[0].edgeStates.intro.reason,null);assert.equal(review.logicalChapters[0].edgeStates.outro.reason,'not-started')
   await manager.automatic.setBookSettings(item,{canUpdate:true},{enabled:false,expectedRevision:''});assert.equal((await manager.get(item,null,10,0,false,reader)).enabled,false)
  })
  it('rechecks every prior rule hit after an in-loop modification, and includes the complete versioned rules in subsequent representative inputs',async()=>{
