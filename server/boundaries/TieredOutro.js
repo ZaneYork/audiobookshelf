@@ -196,7 +196,7 @@ class TieredOutro {
       const confirmation=await this.transcript(item,unit,range,assetRevision,stage,'independent-'+kind+'-confirmation',kind),clip=mode==='cross-model-context-v1'?{...confirmation,supportingTranscript:raw.supportingTranscript}:confirmation
       const confirmed=await Edge.annotate(this.automatic.manager,clip,kind,context.judge,context.identity,mode);row.confirmation={...clip,kind,edgeAnnotation:confirmed}
       const decision=Decision.decide({transcript:raw,annotation,judgeIdentity:context.identity},{transcript:clip,annotation:confirmed,judgeIdentity:context.identity},kind)
-      return {...decision,windowStart:0,stages}
+      return {...decision,...(decision.ok?{independentReview:{fullAnnotation:annotation,confirmationAnnotation:confirmed,judgeIdentity:context.identity}}:{}),windowStart:0,stages}
     }
     let small=null,large=null
     try {

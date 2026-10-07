@@ -19,6 +19,7 @@ function match(reference,target,opposite) {
   const a=Math.ceil((candidate.start-reference.window.range[0])/Robust.STEP),b=Math.floor((candidate.end-reference.window.range[0])/Robust.STEP),features=reference.window.features.slice(a,b)
   if(b-a<20||a<0||b>reference.window.features.length||!Robust.diversity(features))return null
   const text=canonical(reference.transcript.words.slice(reference.annotation.firstWord,reference.annotation.lastWord+1).map(w=>w.text).join(''));if(text.length<6)return null
+  let best=null
   for(let first=0;first<t.words.length;first++){
     if(kind==='outro'&&first===0)continue
     let proposed=''
@@ -33,10 +34,15 @@ function match(reference,target,opposite) {
       for(let delta=-2;delta<=2;delta++){
         const frame=center+delta,score=Robust.quality(features,target.window.features,frame),pattern={kind,features},matchedStart=target.window.range[0]+frame*Robust.STEP
         if(!score||!Robust.bodySafe(target.window,pattern,matchedStart)||!Robust.bodySafe(opposite.window,pattern,null))continue
-        return {version:1,schema:VERSION,classification:kind,firstWord:first,lastWord:last,start,end:finish,executable:false,semanticOnly:true,method:'heuristic-template',templateId:hash([VERSION,reference.albumId,reference.assetRevision,reference.annotation.inputId,features]),referenceUnitId:reference.unitId,referenceInputId:reference.annotation.inputId,textSimilarity:similarity,acoustic:score,bodyNegative:true,oppositeEdgeNegative:true,fullBlockPreserved:true,newLLMRequests:0}
+        const label={version:1,schema:VERSION,classification:kind,firstWord:first,lastWord:last,start,end:finish,executable:false,semanticOnly:true,method:'heuristic-template',templateId:hash([VERSION,reference.albumId,reference.assetRevision,reference.annotation.inputId,features]),referenceUnitId:reference.unitId,referenceInputId:reference.annotation.inputId,textSimilarity:similarity,acoustic:score,bodyNegative:true,oppositeEdgeNegative:true,fullBlockPreserved:true,newLLMRequests:0}
+        // The first >=90% substring can omit the final recognized syllable of
+        // a complete introduction. Prefer the full text witness over that
+        // earlier approximate prefix; all acoustic/body guards still apply.
+        const durationDelta=Math.abs((finish-start)-(candidate.end-candidate.start))
+        if(!best || similarity>best.label.textSimilarity || similarity===best.label.textSimilarity && durationDelta<best.durationDelta || similarity===best.label.textSimilarity && durationDelta===best.durationDelta && score.mean>best.label.acoustic.mean)best={label,durationDelta}
       }
     }
   }
-  return null
+  return best?.label||null
 }
 module.exports={VERSION,match}

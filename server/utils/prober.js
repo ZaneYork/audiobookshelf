@@ -258,6 +258,14 @@ function parseProbeData(data, verbose = false) {
     cleanedData.video_stream = cleaned_streams.find((s) => s.type === 'video')
     const audioStreams = cleaned_streams.filter((s) => s.type === 'audio')
     cleanedData.audio_stream = getDefaultAudioStream(audioStreams)
+    const selectedAudio = streams.find(s => s.codec_type === 'audio' && s.index === cleanedData.audio_stream?.index)
+    const audioDuration = Number(selectedAudio?.duration)
+    const hasMovingVideo = streams.some(s => s.codec_type === 'video' && Number(s.disposition?.attached_pic) !== 1)
+    // Chapter text/cover tracks can extend an M4B movie by tens of seconds
+    // beyond its actual audio. Preserve the original container; project the
+    // playable book timeline onto the selected audio stream only in that case.
+    const audioEndpointCorrection = !hasMovingVideo && Number.isFinite(audioDuration) && audioDuration > 0 && cleanedData.duration > audioDuration + .5
+    if (audioEndpointCorrection) cleanedData.duration = audioDuration
 
     if (cleanedData.audio_stream && cleanedData.video_stream) {
       const videoBitrate = cleanedData.video_stream.bit_rate
@@ -276,6 +284,7 @@ function parseProbeData(data, verbose = false) {
     }
 
     cleanedData.chapters = parseChapters(chapters)
+    if (audioEndpointCorrection) cleanedData.chapters = cleanedData.chapters.filter(c => c.start < audioDuration).map(c => ({...c, end:Math.min(c.end,audioDuration)})).filter(c => c.end > c.start)
 
     return cleanedData
   } catch (error) {
@@ -321,6 +330,7 @@ function probe(filepath, verbose = false) {
     })
 }
 module.exports.probe = probe
+module.exports.parseProbeData = parseProbeData
 
 /**
  * Ffprobe for audio file path

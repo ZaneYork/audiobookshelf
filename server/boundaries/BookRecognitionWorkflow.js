@@ -96,7 +96,7 @@ class BookRecognitionWorkflow {
     return kind==='intro'?Math.abs(a.start-unit.start)<=.02&&Math.abs(a.start-b.start)<=.02&&a.end-b.end>=.5:Math.abs(a.end-unit.end)<=.25&&Math.abs(a.end-b.end)<=.02&&b.start-a.start>=.5
   }
   async actions(item,user,c,row,payload,answer,none){
-    if(answer?.version!==1||answer.inputId!==payload.inputId||!Array.isArray(answer.actions)||answer.actions.length>8)throw Error('Invalid workflow response')
+    answer=require('./WorkflowAnnotations').normalize(answer,payload)
     if(stamp(await this.manager.albumRules.context(item))!==stamp(c))return {changed:false,stale:true}
     let drafts=c.state.rules.map(publicRule),changed=false,reason='no-progress',newReference=null,resolution=null
     const edge=c.corpus.edges.find(e=>e.key===row.key),unit=c.model.units.find(u=>u.id===row.unitId)
@@ -164,7 +164,7 @@ class BookRecognitionWorkflow {
     for(let round=0;round<roundLimit&&!this.manager.closed;round++){
       c=await this.manager.albumRules.context(item)
       let cycle=false
-      if(evaluatedStamp!==stamp(c)){const semantic=semanticState(c);cycle=seenSemanticStates.has(semantic);seenSemanticStates.add(semantic);evaluated=this.manager.albumRules.evaluate(c.state.rules,c);await this.commitHits(item,c,evaluated);evaluatedStamp=stamp(c)} // Replaces old hits, including withdrawals.
+      if(evaluatedStamp!==stamp(c)){if(this.adapter.prepareEvidence && await this.adapter.prepareEvidence(item,c))c=await this.manager.albumRules.context(item);const semantic=semanticState(c);cycle=seenSemanticStates.has(semantic);seenSemanticStates.add(semantic);evaluated=this.manager.albumRules.evaluate(c.state.rules,c);await this.commitHits(item,c,evaluated);evaluatedStamp=stamp(c)} // Replaces old hits, including withdrawals.
       const rows=this.rows(c,evaluated,none)
       for(const row of rows)if(row.status==='unresolved'&&reasons.has(row.key))row.reason=reasons.get(row.key)
       if(!rows.length)return this.persist(item,c,rows,'partial',round,'no-reliable-chapters')

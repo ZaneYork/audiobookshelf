@@ -38,6 +38,27 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   corpus.edges[0].full.words=[];corpus.edges[1].confirmation=null;await manager.write('album-rule-corpus-'+hash(item.id),corpus)
   const result=await run();assert.equal(result.state,'partial');assert.equal(result.counts.none,0);assert.equal(result.completed,0);assert.ok(result.rows.every(r=>r.status==='unresolved'));assert.ok(result.rows.some(r=>r.reason==='missing-aligned-independent-evidence'))
  })
+ it('reuses an independently reviewed same-album acoustic template before ASR/model work and withdraws it when the rule is removed',async()=>{
+  const Edge=require('../../../server/boundaries/SemanticEdgeAnnotation'),text=opening+'欢迎点击订阅收听精彩内容',sourceEdge=corpus.edges.find(e=>e.key==='0-intro'),target=corpus.edges.find(e=>e.key==='1-intro'),opposite=corpus.edges.find(e=>e.key==='1-outro')
+  for(const edge of [sourceEdge,target]){edge.full.words=[...word(text,1),...word('故事正文继续完整保留',6)];if(edge.confirmation)edge.confirmation.words=structuredClone(edge.full.words)}
+  target.confirmation=null
+  const a=Edge.validate(Edge.buildInput(sourceEdge.full,'intro'),annotation(Edge.buildInput(sourceEdge.full,'intro'),'intro',0,text.length-1)),b=Edge.validate(Edge.buildInput(sourceEdge.confirmation,'intro'),annotation(Edge.buildInput(sourceEdge.confirmation,'intro'),'intro',0,text.length-1))
+  sourceEdge.independentReview={assetRevision:'source',geometryRevision:model.geometryRevision,unitVersion:model.units[0].version,fullTranscriptId:sourceEdge.full.id,confirmationTranscriptId:sourceEdge.confirmation.id,fullAnnotation:a,confirmationAnnotation:b,judgeIdentity:'cached-review'}
+  function vectors(seed){let n=seed;return Array.from({length:600},()=>{const v=Array.from({length:40},()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return n/4294967296-.5}),norm=Math.hypot(...v);return v.map(x=>x/norm)})}
+  const features=vectors(1),other=vectors(2);other.splice(10,text.length,...features.slice(10,10+text.length))
+  for(const [edge,values] of [[sourceEdge,features],[target,other],[opposite,vectors(3)]]){const unit=model.units.find(u=>u.id===edge.unitId);edge.acousticWindow={assetRevision:'source',geometryRevision:model.geometryRevision,unitVersion:unit.version,fullTranscriptId:edge.full.id,sourceProofs:['a'.repeat(64)],range:[edge.full.start,edge.full.end],step:.1,features:values}}
+  corpus.references=[{id:'reviewed',albumId:item.id,unitId:model.units[0].id,transcriptId:sourceEdge.full.id,kind:'intro',text,duration:text.length*.1,approved:true}]
+  await manager.write('album-rule-corpus-'+hash(item.id),corpus)
+  let transcribes=0;adapter.transcribe=async()=>{transcribes++;return null}
+  const result=await run(),state=await manager.albumRules.context(item),hit=state.state.hits.find(h=>h.unitId===model.units[1].id)
+  assert.equal(result.rows.find(r=>r.key===target.key).status,'present');assert.ok(hit.evidence.acousticVerified);assert.equal(hit.evidence.independentConfirmed,false);assert.equal(hit.evidence.confirmationTranscriptId,null);assert.equal(hit.evidence.templateEvidence.lastWord,text.length-1);assert.equal(calls.filter(input=>input.target.key===target.key).length,0);assert.equal(transcribes,0)
+  const revision=state.state.revision;calls=[];await run();assert.equal((await manager.albumRules.context(item)).state.revision,revision);assert.equal(calls.filter(input=>input.target.key===target.key).length,0)
+  const overlay=await manager.albumRules.overlay(item,{...source,segments:[]}),preview=await manager.albumRules.preview(item,{expectedRevision:revision,rules:[]});await manager.albumRules.apply(item,{previewId:preview.previewId});assert.equal((await manager.albumRules.overlay(item,overlay)).segments.length,0)
+  // The same positive fingerprint at the opposite edge must veto reuse.
+  opposite.acousticWindow.features=structuredClone(features);await manager.write('album-rule-corpus-'+hash(item.id),corpus);const c=await manager.albumRules.context(item)
+  assert.equal(manager.albumRules.evaluate(state.state.rules,c).rows.find(r=>r.key===target.key).status,'uncovered')
+  opposite.acousticWindow.features=vectors(3);sourceEdge.independentReview.assetRevision='old-source';await manager.write('album-rule-corpus-'+hash(item.id),corpus);const stale=await manager.albumRules.context(item);assert.equal(manager.albumRules.evaluate(state.state.rules,stale).rows.find(r=>r.key===target.key).status,'uncovered')
+ })
  it('coalesces concurrent book starts and rejects a stale in-flight model response after a manual edit',async()=>{
   let release,ready;const gate=new Promise(r=>release=r),entered=new Promise(r=>ready=r)
   adapter.decide=async input=>{calls.push(input);if(calls.length===1){ready();await gate;return answer(input,'intro')}return null}
@@ -98,6 +119,13 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   const result=await run();assert.equal(result.counts.none,0);assert.equal(result.state,'partial')
   const c=await manager.albumRules.context(item),row=result.rows[0],input=manager.bookRecognition.payload(item,c,row,0)
   await assert.rejects(manager.bookRecognition.actions(item,user,c,row,input,{version:1,inputId:'invented',actions:[]},new Map()))
+ })
+ it('normalizes split exact-input annotations without changing their semantic values or weakening source binding',async()=>{
+  const normalize=require('../../../server/boundaries/WorkflowAnnotations').normalize,c=await manager.albumRules.context(item),row={key:'0-intro',unitId:model.units[0].id,kind:'intro',ruleAttempts:[]},input=manager.bookRecognition.payload(item,c,row,0),original=answer(input,'intro').actions[0]
+  const split={version:1,inputId:input.inputId,actions:[{type:'annotate',key:input.target.full.id,full:original.full},{type:'annotate',key:input.target.confirmation.id,full:original.confirmation}]}
+  const normalized=normalize(split,input);assert.deepEqual(normalized.actions,[original]);assert.equal(normalized.actions[0].full,original.full);assert.equal(normalized.actions[0].confirmation,original.confirmation)
+  const result=await manager.bookRecognition.actions(item,user,c,row,input,split,new Map());assert.equal(result.annotationChanged,true);assert.equal((await manager.albumRules.context(item)).state.rules.length,1)
+  for(const bad of [{...split,inputId:'foreign-workflow'},{...split,actions:[split.actions[0]]},{...split,actions:[split.actions[0],{...split.actions[1],key:'foreign-track'}]},{...split,actions:[split.actions[0],{...split.actions[1],full:{...original.confirmation,inputId:'foreign-source'}}]},{...split,actions:[...split.actions,{...split.actions[0],full:{...original.full,lastWord:0}}]}])assert.throws(()=>normalize(bad,input))
  })
  it('treats an identical learned annotation as no progress instead of endlessly rewriting rule/reference versions',async()=>{
   adapter.decide=async input=>input.target.key==='0-intro'?answer(input,'intro'):null

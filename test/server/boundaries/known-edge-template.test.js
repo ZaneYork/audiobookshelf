@@ -7,6 +7,15 @@ function fixture(kind='intro'){
  return {reference,target,opposite,first,last}
 }
 describe('Already labelled same-album complete edge heuristic',()=>{
+ it('selects the best complete block instead of the first passing truncated prefix',()=>{
+  const f=fixture(),text='欢迎收听精彩有声小说由大斌为您播讲欢迎点击订阅收听精彩内容'
+  const words=[...text].map((text,i)=>({text,start:1+i*.1,end:1+(i+1)*.1}));words.push({text:'故事正文必须完整保留',start:10,end:40})
+  f.reference.transcript.words=words;f.target.transcript.words=structuredClone(words)
+  const input=Edge.buildInput(f.reference.transcript,'intro');f.reference.annotation=Edge.validate(input,{version:1,inputId:input.inputId,classification:'intro',firstWord:0,lastWord:text.length-1,quality:{context:'adequate',transition:'adequate',segment:'adequate'},issues:[],reason:'The entire opening ends with 内容.'})
+  f.target.window.features=structuredClone(f.reference.window.features)
+  const result=Known.match(f.reference,f.target,f.opposite)
+  assert.ok(result);assert.equal(result.lastWord,text.length-1);assert.equal(result.textSimilarity,1);assert.equal(result.end,words[text.length-1].end)
+ })
  it('marks a full matching intro/outro without another LLM call',()=>{for(const kind of ['intro','outro']){const f=fixture(kind),r=Known.match(f.reference,f.target,f.opposite);assert.ok(r);assert.equal(r.classification,kind);assert.equal(r.fullBlockPreserved,true);assert.equal(r.newLLMRequests,0);assert.equal(r.executable,false);assert.equal(r.acoustic.mean,1)}})
  it('rejects different albums, replaced source revisions, self-reuse and silent templates',()=>{for(const [key,value] of [['albumId','other'],['assetRevision','changed'],['unitId','ref']]){const f=fixture();f.target[key]=value;assert.equal(Known.match(f.reference,f.target,f.opposite),null)}const f=fixture();f.reference.window.features=Array(600).fill(null);assert.equal(Known.match(f.reference,f.target,f.opposite),null)})
  it('does not treat matching farewell words or matching sound alone as full semantic agreement',()=>{const f=fixture('outro');f.target.transcript.words[2].text='再见';assert.equal(Known.match(f.reference,f.target,f.opposite),null);const g=fixture();g.target.window.features=vectors(99);assert.equal(Known.match(g.reference,g.target,g.opposite),null)})

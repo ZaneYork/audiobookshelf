@@ -6,6 +6,26 @@ const Edge=require('./SemanticEdgeAnnotation')
 // cacheOnly never resolves a connection, launches ASR, or makes a network request.
 class BookRecognitionAdapter {
   constructor(manager,{cacheOnly=false}={}){this.manager=manager;this.cacheOnly=cacheOnly}
+  async prepareEvidence(item,c){
+    if(this.cacheOnly)return false
+    const Reuse=require('./AlbumEvidenceReuse'),Matcher=require('./AlbumRuleMatcher'),needed=new Set(),units=new Map(c.model.units.map(u=>[u.id,u]))
+    for(const ref of c.corpus.references){const edge=c.corpus.edges.find(e=>e.unitId===ref.unitId&&e.kind===ref.kind),unit=units.get(ref.unitId);if(edge&&unit&&Reuse.review(edge,unit,c))needed.add(ref.unitId+':'+ref.kind)}
+    if(!needed.size)return false
+    for(const edge of c.corpus.edges){const unit=units.get(edge.unitId);if(!unit||!c.state.rules.some(r=>r.kind===edge.kind&&Matcher.candidate(r,edge.full,unit,c.corpus.negativeTexts).ok))continue;needed.add(unit.id+':'+edge.kind);needed.add(unit.id+':'+(edge.kind==='intro'?'outro':'intro'))}
+    const edges=[];let changed=false
+    for(const edge of c.corpus.edges){const unit=units.get(edge.unitId);if(!unit||!needed.has(unit.id+':'+edge.kind)||Reuse.window(edge,unit,c)||!unit.parts?.length){edges.push(edge);continue}
+      try{
+        const w=await this.manager.automatic.window(item,unit,edge.kind,c.source.assetRevision),spectral={features:w.features,step:w.step},cacheKey='album-acoustic-'+hash(spectral),sourceProofs=[]
+        for(const part of unit.parts)sourceProofs.push((await this.manager.sourceIdentity.inspect(part.track)).signature)
+        await this.manager.write(cacheKey,spectral)
+        edges.push({...edge,acousticWindow:{cacheKey,range:w.range,assetRevision:c.source.assetRevision,geometryRevision:c.model.geometryRevision,unitVersion:unit.version,fullTranscriptId:edge.full.id,sourceProofs}});changed=true
+      }catch{edges.push(edge)}
+    }
+    if(!changed)return false
+    const latest=await this.manager.albumRules.context(item)
+    if(require('./BookRecognitionWorkflow').stamp(latest)!==require('./BookRecognitionWorkflow').stamp(c)){const error=Error('Evidence changed');error.status=409;throw error}
+    await this.manager.write('album-rule-corpus-'+hash(item.id),{...c.corpus,assetRevision:c.source.assetRevision,geometryRevision:c.model.geometryRevision,edges});return true
+  }
   async decide(input){
     const key='book-rule-decision-'+hash(input),cached=await this.manager.read(key)
     if(cached?.inputId===input.inputId)return cached.answer
