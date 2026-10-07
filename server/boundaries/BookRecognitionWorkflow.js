@@ -171,7 +171,7 @@ class BookRecognitionWorkflow {
     for(let round=0;round<roundLimit&&!this.manager.closed;round++){
       c=await this.context(item)
       let cycle=false
-      if(evaluatedStamp!==stamp(c)){if(this.adapter.prepareEvidence && await this.adapter.prepareEvidence(item,c))c=await this.context(item);const semantic=semanticState(c);cycle=seenSemanticStates.has(semantic);seenSemanticStates.add(semantic);evaluated=this.manager.albumRules.evaluate(c.state.rules,c);await this.commitHits(item,c,evaluated);evaluatedStamp=stamp(c)} // Replaces old hits, including withdrawals.
+      if(evaluatedStamp!==stamp(c)){if(this.adapter.prepareAlignment && await this.adapter.prepareAlignment(item,c))c=await this.context(item);if(this.adapter.prepareEvidence && await this.adapter.prepareEvidence(item,c))c=await this.context(item);const semantic=semanticState(c);cycle=seenSemanticStates.has(semantic);seenSemanticStates.add(semantic);evaluated=this.manager.albumRules.evaluate(c.state.rules,c);await this.commitHits(item,c,evaluated);evaluatedStamp=stamp(c)} // Replaces old hits, including withdrawals.
       const rows=this.rows(c,evaluated,none)
       for(const row of rows)if(row.status==='unresolved'&&reasons.has(row.key))row.reason=reasons.get(row.key)
       if(!rows.length)return this.persist(item,c,rows,'partial',round,'no-reliable-chapters')

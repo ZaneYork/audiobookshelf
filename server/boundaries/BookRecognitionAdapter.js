@@ -6,6 +6,22 @@ const Edge=require('./SemanticEdgeAnnotation')
 // cacheOnly never resolves a connection, launches ASR, or makes a network request.
 class BookRecognitionAdapter {
   constructor(manager,{cacheOnly=false}={}){this.manager=manager;this.cacheOnly=cacheOnly}
+  async prepareAlignment(item,c){
+    const tiered=this.manager.automatic.tiered,version=require('./CtcAlignment').VERSION
+    if(this.cacheOnly||!tiered?.aligner?.configured)return false
+    const edges=[];let changed=false
+    for(const edge of c.corpus.edges){
+      const unit=c.model.units.find(u=>u.id===edge.unitId)
+      if(!unit||c.recognitionUnitIds&&!c.recognitionUnitIds.includes(unit.id)||c.manual?.chapterEdits?.[unit.chapterId]===unit.version){edges.push(edge);continue}
+      const next={...edge}
+      for(const role of ['full','confirmation']){const t=edge[role];if(t?.alignmentRecovery?.available!==false||t.alignmentRecovery.engineVersion===version)continue;next[role]=await tiered.align(item,unit,t,c.source.assetRevision,'paraformer-zh')}
+      changed=changed||hash(next)!==hash(edge);edges.push(next)
+    }
+    if(!changed)return false
+    const current=await this.manager.albumRules.context(item),latest=c.recognitionUnitIds?{...current,recognitionUnitIds:c.recognitionUnitIds}:current
+    if(require('./BookRecognitionWorkflow').stamp(latest)!==require('./BookRecognitionWorkflow').stamp(c)){const error=Error('Evidence changed');error.status=409;throw error}
+    await this.manager.write('album-rule-corpus-'+hash(item.id),{...c.corpus,edges});return true
+  }
   async prepareEvidence(item,c){
     if(this.cacheOnly)return false
     const Reuse=require('./AlbumEvidenceReuse'),Matcher=require('./AlbumRuleMatcher'),needed=new Set(),units=new Map(c.model.units.map(u=>[u.id,u]))

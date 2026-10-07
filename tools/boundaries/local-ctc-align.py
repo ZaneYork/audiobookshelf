@@ -44,7 +44,7 @@ def main():
    assert request.get('op')=='align';wav=pathlib.Path(request['path']);assert wav.is_file() and not wav.is_symlink()
    text=request['text'];assert isinstance(text,str) and 0<len(text)<=16000
    with wave.open(str(wav)) as f:
-    samples=f.readframes(f.getnframes());digital_silence=not any(samples);duration=f.getnframes()/f.getframerate();assert f.getframerate()==16000 and f.getnchannels()==1 and f.getsampwidth()==2 and 0<duration<=60
+    samples=f.readframes(f.getnframes());digital_silence=not any(samples);duration=f.getnframes()/f.getframerate();assert f.getframerate()==16000 and f.getnchannels()==1 and f.getsampwidth()==2 and 0<duration<=180
    if loaded is None:
     with contextlib.redirect_stdout(sys.stderr):loaded=AutoModel(model=str(directory),device='cpu',ncpu=a.threads,trust_remote_code=False,disable_update=True,disable_pbar=True,log_level='ERROR')
    captured=[];handle=loaded.model.encoder.register_forward_hook(lambda module,inputs,outputs:captured.append(outputs))

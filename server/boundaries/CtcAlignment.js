@@ -1,4 +1,5 @@
 const fs=require('node:fs/promises'),Path=require('node:path'),{existsSync}=require('node:fs'),{hash}=require('./contract'),{FunAsrProcess}=require('./FunAsrProcess'),{run}=require('./LocalAsr')
+const VERSION='source-edge-isolated-ffmpeg-ctc-v2'
 class CtcAlignment {
   constructor(automatic,options){this.automatic=automatic;this.options=options;this.worker=Path.join(Path.dirname(options.worker||''),'local-ctc-align.py');this.provider=new FunAsrProcess({...options,worker:this.worker,diagnoseCif:false},automatic.manager)}
   get configured(){return !!this.options.python&&existsSync(this.worker)}
@@ -25,4 +26,4 @@ class CtcAlignment {
     }finally{await fs.rm(temporary,{recursive:true,force:true})}
   }
 }
-module.exports={CtcAlignment}
+module.exports={CtcAlignment,VERSION}

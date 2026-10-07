@@ -255,6 +255,18 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   await assert.rejects(manager.automatic.charge(item,u,'intro',[500,700],true),/hard edge/)
   manager.bookRecognition.running.delete(item.id)
  })
+ it('retries cached failed alignment once after an engine fix within scope, preserving ASR and outside/manual evidence',async()=>{
+  const version=require('../../../server/boundaries/CtcAlignment').VERSION
+  for(const e of corpus.edges)e.full.alignmentRecovery={available:false,reason:'alignment-unavailable'}
+  await manager.write('album-rule-corpus-'+hash(item.id),corpus);let aligned=0
+  manager.automatic.tiered={aligner:{configured:true},align:async(_item,_unit,t)=>{aligned++;return {...t,alignmentRecovery:{available:false,engineVersion:version,reason:'alignment-unavailable'}}},close(){}}
+  const a=new BookRecognitionAdapter(manager),c={...await manager.albumRules.context(item),recognitionUnitIds:[model.units[0].id]}
+  assert.equal(await a.prepareAlignment(item,c),true);assert.equal(aligned,2)
+  const next={...await manager.albumRules.context(item),recognitionUnitIds:c.recognitionUnitIds};assert.equal(await a.prepareAlignment(item,next),false);assert.equal(aligned,2)
+  assert.equal(next.corpus.edges[2].full.alignmentRecovery.engineVersion,undefined)
+  await manager.write(manager.key(item.id),{...c.manual,chapterEdits:{[model.units[1].chapterId]:model.units[1].version}})
+  assert.equal(await a.prepareAlignment(item,{...await manager.albumRules.context(item),recognitionUnitIds:[model.units[1].id]}),false)
+ })
  it('caches a failed JSON repair and does not retry either malformed response for the same input and provider',async()=>{
   const a=new BookRecognitionAdapter(manager),input={version:1,inputId:'bad-input'};let requests=0
   manager.intelligence.context=async()=>({identity:'model-v1',completeJSON:async()=>{requests++;const e=Error('Invalid JSON model response');e.code='invalid-json-response';Object.defineProperty(e,'responseContent',{value:'{"version":1,...}'});throw e}})

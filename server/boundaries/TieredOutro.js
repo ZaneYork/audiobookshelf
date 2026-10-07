@@ -63,7 +63,7 @@ class TieredOutro {
   async align(item, unit, transcript, assetRevision, stage) {
     if (stage !== 'paraformer-zh' || !this.aligner.configured) return transcript
     try { return await this.aligner.align(item, unit, transcript, assetRevision) }
-    catch (error) { return { ...transcript, alignmentRecovery: { available: false, reason: /budget|limit/i.test(error.message || '') ? 'alignment-budget-exhausted' : 'alignment-unavailable' } } }
+    catch (error) { return { ...transcript, alignmentRecovery: { available: false, engineVersion:require('./CtcAlignment').VERSION, reason: /budget|limit/i.test(error.message || '') ? 'alignment-budget-exhausted' : 'alignment-unavailable' } } }
   }
   async prepareRecovery(item, row, assetRevision, window) {
     const planned = Policy.recoveryWindow(window)
