@@ -14,7 +14,7 @@ class CtcAlignment {
     const pcm=await this.automatic.pcm(unit,[raw.start,raw.end]),temporary=await fs.mkdtemp(Path.join(manager.directory,'ctc-align-'))
     try{
       const source=Path.join(temporary,'source.pcm'),wav=Path.join(temporary,'source.wav');await fs.writeFile(source,pcm)
-      await run(this.options.ffmpeg||'ffmpeg',['-v','error','-nostdin','-f','s16le','-ar','8000','-ac','1','-i',source,'-ar','16000','-ac','1','-c:a','pcm_s16le',wav],manager)
+      await run(this.options.ffmpeg||process.env.FFMPEG_PATH||'ffmpeg',['-v','error','-nostdin','-f','s16le','-ar','8000','-ac','1','-i',source,'-ar','16000','-ac','1','-c:a','pcm_s16le',wav],manager)
       this.provider.inferenceCalls++
       const result=await this.provider.request('sensevoice-small',{op:'align',path:wav,text:raw.text.replace(/<\|[^|]*\|>/gu,'')})
       if(result.modelId!==identity||!result.realInference||Math.abs(result.duration-raw.duration)>.02)throw Error('Untrusted CTC alignment result')
