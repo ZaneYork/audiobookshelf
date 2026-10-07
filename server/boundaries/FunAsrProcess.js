@@ -11,13 +11,15 @@ class FunAsrProcess {
     this.owner = owner
     this.sequence = 0
     this.pending = null
+    this.requestQueue = Promise.resolve()
+    this.closed = false
     this.inferenceCalls = 0
     this.identityStamps = new Map()
   }
   get configured() { return !!this.options.python && !!this.options.worker && !!this.options.modelsRoot }
   start() {
     if (this.child) return
-    if (this.owner.closed || !this.configured) throw Error('Local tiered ASR unavailable')
+    if (this.closed || this.owner.closed || !this.configured) throw Error('Local tiered ASR unavailable')
     const args = [this.options.worker, '--models-root', this.options.modelsRoot, '--threads', '4']
     if (this.options.diagnoseCif === true) args.push('--diagnose-cif')
     const child = process.platform === 'win32'
@@ -48,8 +50,16 @@ class FunAsrProcess {
     if (pending) { clearTimeout(pending.timer); pending.reject(error) }
     const child = this.child; this.child = null; child?.kill()
   }
-  close() { this.stop() }
-  async request(stage, value) {
+  close() { this.closed = true; this.stop() }
+  request(stage, value) {
+    if (!STAGES.includes(stage)) return Promise.reject(Error('Unknown local ASR model'))
+    // Book workflows and review reads share this worker. Queue identities and
+    // inference together; a failed request must not poison the next book.
+    const operation = this.requestQueue.then(() => this.requestSerial(stage, value))
+    this.requestQueue = operation.catch(() => {})
+    return operation
+  }
+  async requestSerial(stage, value) {
     if (!STAGES.includes(stage) || this.pending) throw Error('Invalid or concurrent ASR request')
     this.start()
     return new Promise((resolve, reject) => {

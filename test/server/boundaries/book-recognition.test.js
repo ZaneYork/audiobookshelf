@@ -48,6 +48,20 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   await manager.bookRecognition.start(item,user,{unitIds:[model.units[0].id]});await manager.bookRecognition.wait(item)
   const view=await manager.get(item,null,10,0,false,user);assert.ok(!view.segments.some(s=>s.id==='legacy-cache'));assert.ok(view.segments.some(s=>s.id==='human'));assert.ok(view.segments.some(s=>s.kind==='intro'&&s.start<100));assert.equal((await manager.read(manager.key(item.id))).segments.length,2,'source history must remain available')
  })
+ it('prepares missing acoustic evidence within a selected workflow without mistaking the scope for a source version change',async()=>{
+  const Edge=require('../../../server/boundaries/SemanticEdgeAnnotation'),edge=corpus.edges[0],unit=model.units[0]
+  edge.independentReview={assetRevision:source.assetRevision,geometryRevision:model.geometryRevision,unitVersion:unit.version,fullTranscriptId:edge.full.id,confirmationTranscriptId:edge.confirmation.id,fullAnnotation:Edge.validate(Edge.buildInput(edge.full,'intro'),annotation(Edge.buildInput(edge.full,'intro'),'intro',0,opening.length-1)),confirmationAnnotation:Edge.validate(Edge.buildInput(edge.confirmation,'intro'),annotation(Edge.buildInput(edge.confirmation,'intro'),'intro',0,opening.length-1)),judgeIdentity:'cached-review'}
+  corpus.references=[{id:'ref',albumId:item.id,unitId:unit.id,kind:'intro',text:opening,duration:opening.length*.1,approved:true}]
+  await manager.write('album-rule-corpus-'+hash(item.id),corpus)
+  manager.automatic.window=async(_item,u,kind)=>({features:[[1,0],[0,1]],step:.1,range:[kind==='intro'?u.start:u.end-60,kind==='intro'?u.start+60:u.end]})
+  manager.sourceIdentity.inspect=async()=>({signature:'a'.repeat(64)})
+  const c={...await manager.albumRules.context(item),recognitionUnitIds:[unit.id]},a=new BookRecognitionAdapter(manager)
+  assert.equal(await a.prepareEvidence(item,c),true)
+  const saved=await manager.read('album-rule-corpus-'+hash(item.id));assert.ok(saved.edges[0].acousticWindow)
+  const stale={...await manager.albumRules.context(item),recognitionUnitIds:[unit.id],markerRevision:'stale'}
+  saved.edges[0].acousticWindow=null;await manager.write('album-rule-corpus-'+hash(item.id),saved)
+  await assert.rejects(a.prepareEvidence(item,stale),/Evidence changed/)
+ })
  it('leaves empty ASR, missing independent evidence and unconfigured model unresolved, never absent',async()=>{
   corpus.edges[0].full.words=[];corpus.edges[1].confirmation=null;await manager.write('album-rule-corpus-'+hash(item.id),corpus)
   const result=await run();assert.equal(result.state,'partial');assert.equal(result.counts.none,0);assert.equal(result.completed,0);assert.ok(result.rows.every(r=>r.status==='unresolved'));assert.ok(result.rows.some(r=>r.reason==='missing-aligned-independent-evidence'))

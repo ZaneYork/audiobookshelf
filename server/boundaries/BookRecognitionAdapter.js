@@ -22,7 +22,7 @@ class BookRecognitionAdapter {
       }catch{edges.push(edge)}
     }
     if(!changed)return false
-    const latest=await this.manager.albumRules.context(item)
+    const current=await this.manager.albumRules.context(item),latest=c.recognitionUnitIds?{...current,recognitionUnitIds:c.recognitionUnitIds}:current
     if(require('./BookRecognitionWorkflow').stamp(latest)!==require('./BookRecognitionWorkflow').stamp(c)){const error=Error('Evidence changed');error.status=409;throw error}
     await this.manager.write('album-rule-corpus-'+hash(item.id),{...c.corpus,assetRevision:c.source.assetRevision,geometryRevision:c.model.geometryRevision,edges});return true
   }
