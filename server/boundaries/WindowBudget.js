@@ -30,7 +30,15 @@ function plan(unit, side, requested = DEFAULT_WINDOW, reason = null) {
 }
 // Ledger is persisted before work. Pattern changes/retries do not reset it.
 // Unique source ranges deduplicate overlap; actual ASR attempts also charge work.
-function reserve(ledger, unit, side, range, asr = false) {
+function selectedScopeLimits(unitIds, unit) {
+  if (!Array.isArray(unitIds) || !unitIds.includes(unit.id)) return null
+  const count = new Set(unitIds).size
+  // Explicit chapter evaluation is different from learning five templates.
+  // Retain hard edge/unit bounds and the durable ledger; allow the selected
+  // chapters' two models and independent confirmation inputs to finish.
+  return {representatives:Math.max(REPRESENTATIVE_LIMIT,count),unique:Math.max(BOOK_ASR_UNIQUE_LIMIT,count*UNIT_HARD_LIMIT),work:Math.max(BOOK_ASR_WORK_LIMIT,count*UNIT_HARD_LIMIT*4)}
+}
+function reserve(ledger, unit, side, range, asr = false, limits = null) {
   const [start, end] = range,
     edge = plan(unit, side, EDGE_HARD_LIMIT, 'no-pattern')
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || start < edge[0] || end > edge[1]) throw Error('Range exceeds hard edge limit')
@@ -42,12 +50,12 @@ function reserve(ledger, unit, side, range, asr = false) {
   units[unit.id] = { ranges, asrRanges }
   const asrUnique = Object.values(units).reduce((total, value) => total + seconds(value.asrRanges), 0)
   const asrWork = (ledger.asrWorkSeconds || 0) + (asr ? end - start : 0)
-  if (asrUnique > BOOK_ASR_UNIQUE_LIMIT || asrWork > BOOK_ASR_WORK_LIMIT) throw Error('Book ASR budget exhausted')
+  if (asrUnique > (limits?.unique || BOOK_ASR_UNIQUE_LIMIT) || asrWork > (limits?.work || BOOK_ASR_WORK_LIMIT)) throw Error('Book ASR budget exhausted')
   return { ...ledger, units, asrUniqueSeconds: asrUnique, asrWorkSeconds: asrWork }
 }
-function representative(ledger, unit) {
+function representative(ledger, unit, limits = null) {
   const ids = [...new Set([...(ledger.representativeIds || []), unit.id])]
-  if (ids.length > REPRESENTATIVE_LIMIT) throw Error('Book representative ASR limit exhausted')
+  if (ids.length > (limits?.representatives || REPRESENTATIVE_LIMIT)) throw Error('Book representative ASR limit exhausted')
   return { ...ledger, representativeIds: ids }
 }
-module.exports = { plan, reserve, representative, merge, seconds, uncovered, DEFAULT_WINDOW, EDGE_HARD_LIMIT, UNIT_HARD_LIMIT, BOOK_ASR_UNIQUE_LIMIT, BOOK_ASR_WORK_LIMIT, REPRESENTATIVE_LIMIT }
+module.exports = { plan, reserve, representative, selectedScopeLimits, merge, seconds, uncovered, DEFAULT_WINDOW, EDGE_HARD_LIMIT, UNIT_HARD_LIMIT, BOOK_ASR_UNIQUE_LIMIT, BOOK_ASR_WORK_LIMIT, REPRESENTATIVE_LIMIT }

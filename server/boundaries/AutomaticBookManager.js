@@ -181,10 +181,11 @@ class AutomaticBookManager {
     return { ...empty, state: segments.length ? 'ready' : 'unknown', enabled: segments.length > 0, segments, manifestRevision: hash([source.assetRevision, record.patternRevision, preference.revision, segments]), automatic: { enabled: true, patternRevision: record.patternRevision, evidencePolicy: Robust.VERSION } }
   }
   async charge(item, unit, kind, range, asr = false) {
+    const limits=Budget.selectedScopeLimits(this.manager.bookRecognition?.running.get(item.id)?.unitIds,unit)
     await this.manager.transact('auto-budget-' + hash(item.id), (latest) => {
       let value = latest || {}
-      if (asr) value = Budget.representative(value, unit)
-      return Budget.reserve(value, unit, kind, range, asr)
+      if (asr) value = Budget.representative(value, unit, limits)
+      return Budget.reserve(value, unit, kind, range, asr, limits)
     })
   }
   async pcm(unit, range) {

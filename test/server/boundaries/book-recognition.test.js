@@ -242,6 +242,19 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   changed.edges[0].full.words[0].text='改';await manager.write('album-rule-corpus-'+hash(item.id),changed)
   assert.notEqual(manager.bookRecognition.payload(item,await manager.albumRules.context(item),row,2).inputId,first.inputId)
  })
+ it('charges all explicitly selected chapters without confusing them with the five-template learning limit',async()=>{
+  const Budget=require('../../../server/boundaries/WindowBudget'),ids=Array.from({length:10},(_,i)=>'selected-'+i),u={id:ids[5],start:500,end:600,eligible:true}
+  const ledger={representativeIds:ids.slice(0,5),asrUniqueSeconds:0,asrWorkSeconds:1800}
+  await manager.write('auto-budget-'+hash(item.id),ledger)
+  await assert.rejects(manager.automatic.charge(item,u,'intro',[500,560],true),/representative/)
+  manager.bookRecognition.running.set(item.id,{unitIds:ids})
+  await manager.automatic.charge(item,u,'intro',[500,560],true)
+  const saved=await manager.read('auto-budget-'+hash(item.id));assert.equal(saved.representativeIds.length,6);assert.equal(saved.asrWorkSeconds,1860)
+  assert.equal(Budget.selectedScopeLimits(ids,{id:'outside'}),null)
+  await assert.rejects(manager.automatic.charge(item,{...u,id:'outside'},'intro',[500,560],true),/representative/)
+  await assert.rejects(manager.automatic.charge(item,u,'intro',[500,700],true),/hard edge/)
+  manager.bookRecognition.running.delete(item.id)
+ })
  it('caches a failed JSON repair and does not retry either malformed response for the same input and provider',async()=>{
   const a=new BookRecognitionAdapter(manager),input={version:1,inputId:'bad-input'};let requests=0
   manager.intelligence.context=async()=>({identity:'model-v1',completeJSON:async()=>{requests++;const e=Error('Invalid JSON model response');e.code='invalid-json-response';Object.defineProperty(e,'responseContent',{value:'{"version":1,...}'});throw e}})
