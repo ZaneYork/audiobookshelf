@@ -44,6 +44,15 @@ describe('Chapter-bound marker editing',()=>{
   const replay=await manager.automatic.recognize(item,editor);while(replay.state==='running' && Date.now()<deadline)await new Promise(r=>setTimeout(r,20))
   assert.equal(replay.state,'complete');assert.equal(queued,1)
  })
+ it('invalidates edited chapter markers in playback when chapter geometry changes without a media-file change',async()=>{
+  const first=(await Review.snapshot(manager,item,empty)).logicalChapters[1]
+  await Review.put(manager,item,input(first,[{start:1,end:3}]))
+  await manager.automatic.setPreference(item,{id:'listener'},{enabled:true})
+  const changed={...item,media:{chapters:[{id:1,title:'One',start:0,end:45},{id:2,title:'Two',start:45,end:100}]}}
+  assert.equal((await manager.get(changed,null,0,0,false,{id:'listener'})).segments.length,0)
+  assert.equal((await Review.snapshot(manager,changed,await manager.read(manager.key(item.id)))).segments.length,0)
+  await assert.rejects(Review.put(manager,changed,input(first,[{start:1,end:3}])),e=>e.status===409)
+ })
  it('keeps stable chapter identity while invalidating edits when geometry changes',()=>{
   const first=Review.chapters(item).units[1],changed=Review.chapters({...item,media:{chapters:[{id:1,title:'One',start:0,end:45},{id:2,title:'Renamed',start:45,end:100}]}}).units[1]
   assert.equal(first.chapterId,changed.chapterId);assert.notEqual(first.version,changed.version)

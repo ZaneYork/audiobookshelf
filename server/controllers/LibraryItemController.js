@@ -108,7 +108,7 @@ class LibraryItemController {
       const transcripts=[]
       for(const row of rows.filter(t=>t.start<chapter.end && t.end>chapter.start)){
         const cached=row.words?null:await manager.read(row.id)
-        transcripts.push({id:row.id,start:row.start,end:row.end,text:row.text,modelId:row.modelId,provider:row.provider,words:row.words || (cached?.words||[]).map(w=>({...w,start:row.start+w.start,end:row.start+w.end}))})
+        transcripts.push({id:row.id,start:row.start,end:row.end,text:row.text,modelId:row.modelId,provider:row.provider,reason:typeof row.reason==='string'?row.reason:typeof row.annotation?.reason==='string'?row.annotation.reason:'',words:row.words || (cached?.words||[]).map(w=>({...w,start:row.start+w.start,end:row.start+w.end}))})
       }
       res.json({chapterId:chapter.chapterId,chapterVersion:chapter.version,assetRevision:source.assetRevision,transcripts})
     } catch { res.status(503).json({error:'Cached assistance unavailable'}) }

@@ -12,11 +12,12 @@ async function snapshot(manager, item, manifest, episodeId = null) {
   const book = await manager.automatic.bookSettings(item)
   const patterns = new Set((same ? automatic.patterns || [] : []).filter(p => Policy.canUse(p, book)).map(p => p.id))
   const semantics = new Set((same ? automatic.semantics || [] : []).filter(p => Policy.canUseSemantic(p, book)).map(p => p.id))
-  const merged = [...manifest.segments]
+  const currentChapters=new Map(model.units.map(u=>[u.chapterId,u]))
+  const merged = manifest.segments.filter(segment=>{if(!segment.chapterId)return true;const unit=currentChapters.get(segment.chapterId);return unit && segment.chapterVersion===unit.version && segment.start>=unit.start && segment.end<=unit.end})
   // Build an interval union once; thousands of chapter rows must not scan all
   // existing markers for every candidate or every displayed chapter.
   const occupied=[]
-  for(const segment of [...manifest.segments].sort((a,b)=>a.start-b.start)){
+  for(const segment of [...merged].sort((a,b)=>a.start-b.start)){
     const last=occupied[occupied.length-1]
     if(last && segment.start<last.end)last.end=Math.max(last.end,segment.end)
     else occupied.push({start:segment.start,end:segment.end})

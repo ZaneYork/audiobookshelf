@@ -60,7 +60,7 @@ class AutomaticBookManager {
     const manualUnits=new Set()
     if(manual?.assetRevision===source.assetRevision){
       for(const unit of model.units)if(manual.chapterEdits?.[unit.chapterId]===unit.version)manualUnits.add(unit.id)
-      for(const segment of manual.segments||[]){const owner=require('./ChapterReview').ownerOf(model.units,segment.start);if(owner && segment.reviewStatus==='approved' && segment.end<=owner.end)manualUnits.add(owner.id)}
+      for(const segment of manual.segments||[]){const owner=require('./ChapterReview').ownerOf(model.units,segment.start);if(owner && (!segment.chapterId || segment.chapterId===owner.chapterId && segment.chapterVersion===owner.version) && segment.reviewStatus==='approved' && segment.end<=owner.end)manualUnits.add(owner.id)}
     }
     const run={state:'running',assetRevision:source.assetRevision,total:model.units.length,completed:manualUnits.size}
     this.recognitionRuns.set(item.id,run)
