@@ -7,7 +7,7 @@ const {BookRecognitionAdapter,annotationInput}=require('./BookRecognitionAdapter
 const VERSION='book-rule-workflow-v1'
 const solved=new Set(['present','none','manual-locked'])
 const stamp=c=>hash([c.source.assetRevision,c.model.geometryRevision,c.state.revision,c.corpusRevision,c.markerRevision])
-function semanticState(c){const rules=[...new Set(c.state.rules.map(r=>JSON.stringify({kind:r.kind,mode:r.mode,parts:r.parts.map(p=>JSON.stringify(p.map(({tokens,number})=>({tokens,number})))).sort(),references:r.references.map(ref=>JSON.stringify([Matcher.normalize(ref.text),ref.duration,ref.unitId])).sort()})))].sort();return hash([rules,c.corpusRevision,c.markerRevision])}
+function semanticState(c){const rules=[...new Set(c.state.rules.map(r=>JSON.stringify({kind:r.kind,mode:r.mode,parts:r.parts.map(p=>JSON.stringify(p.map(({tokens,number})=>({tokens,number})))).sort(),references:r.references.map(ref=>JSON.stringify([Matcher.normalize(ref.text),ref.duration,ref.unitId])).sort(),gap:r.maxGapSyllables??null,window:r.window||null})))].sort();return hash([rules,c.corpusRevision,c.markerRevision])}
 function failure(message){const e=Error(message);e.status=409;return e}
 
 class BookRecognitionWorkflow {
@@ -120,14 +120,15 @@ class BookRecognitionWorkflow {
         const existingReference=c.corpus.references.find(r=>r.id===newReference.id)
         if(existingReference && existingReference.text===newReference.text && existingReference.duration===newReference.duration)newReference=existingReference
         const next={...c,corpus:{...c.corpus,references:[...c.corpus.references.filter(r=>r.id!==newReference.id),newReference]}}
-        const fits=result=>result.ok&&Math.max(Math.abs(result.anchor.start-decision.start),Math.abs(result.anchor.end-decision.end))<=.180001
-        const compatible=c.state.rules.filter(r=>r.kind===row.kind&&!Matcher.negativeHit(r,next.corpus.negativeTexts)).find(r=>fits(Matcher.match({...r,references:[...r.references,newReference]},edge.full,edge.confirmation,unit,{nonBodyRanges:edge.nonBodyRanges})))
+        const annotationProof={unitVersion:unit.version,fullTranscriptId:edge.full.id,confirmationTranscriptId:edge.confirmation.id,fullAnnotation:a,confirmationAnnotation:b,judgeIdentity:payload.inputId}
+        const fits=result=>result.ok&&Math.max(Math.abs((result.completeBlock||result.anchor).start-decision.start),Math.abs((result.completeBlock||result.anchor).end-decision.end))<=.180001
+        const compatible=c.state.rules.filter(r=>r.kind===row.kind&&!Matcher.negativeHit(r,next.corpus.negativeTexts)).find(r=>fits(Matcher.match({...r,references:[...r.references,newReference]},edge.full,edge.confirmation,unit,{independentReview:annotationProof,nonBodyRanges:edge.nonBodyRanges})))
         const identity=compatible||Matcher.compile({name:row.kind+' learned block',kind:row.kind,expression:text,mode:'pinyin',referenceIds:[newReference.id]},item.id,next.corpus.references)
         const prior=c.state.rules.find(r=>r.id===identity.id)
         const compiled=compatible||Matcher.compile({...publicRule(identity),name:prior?.name||identity.name},item.id,next.corpus.references,prior)
-        if(Matcher.negativeHit(compiled,next.corpus.negativeTexts)||!fits(Matcher.match({...compiled,references:[...compiled.references,newReference]},edge.full,edge.confirmation,unit,{nonBodyRanges:edge.nonBodyRanges}))){newReference=null;reason='annotation-rule-safety-veto';continue}
+        if(Matcher.negativeHit(compiled,next.corpus.negativeTexts)||!fits(Matcher.match({...compiled,references:[...compiled.references,newReference]},edge.full,edge.confirmation,unit,{independentReview:annotationProof,nonBodyRanges:edge.nonBodyRanges}))){newReference=null;reason='annotation-rule-safety-veto';continue}
         const previousRow=this.manager.albumRules.evaluate(c.state.rules,c).rows.find(r=>r.key===row.key)
-        const previousMatch=compatible?Matcher.match(compatible,edge.full,edge.confirmation,unit,{nonBodyRanges:edge.nonBodyRanges}):null
+        const previousMatch=compatible?Matcher.match(compatible,edge.full,edge.confirmation,unit,{independentReview:require('./AlbumEvidenceReuse').proof(edge,unit,c),nonBodyRanges:edge.nonBodyRanges}):null
         const audit={ruleId:compatible?.id||null,ruleVersion:compatible?.version||null,previousStatus:previousRow?.status||'uncovered',previousReason:previousMatch?.reason||null,previousCandidateBlocks:previousMatch?.candidateBlockReasons||[],classification:!compatible?'new-rule-required':previousRow?.status==='matched'?'already-rule-matched':previousRow?.status==='conflict'?'existing-rule-conflict':previousMatch?.ok?'unexpected-rule-reuse-miss':'existing-rule-safety-blocked',newEvidence:compatible&&!previousMatch?.ok?['independent-model-transition-review','chapter-scoped-approved-reference']:previousRow?.status==='conflict'?['independent-model-conflict-resolution']:[]}
         if(audit.classification==='unexpected-rule-reuse-miss'){newReference=null;reason='rule-reuse-gap-needs-local-fix';continue}
         resolution={id:hash([unit.version,edge.full.id,edge.confirmation.id,compiled.id,compiled.version,a.firstWord,a.lastWord,b.firstWord,b.lastWord]),ruleId:compiled.id,ruleVersion:compiled.version,referenceId:newReference.id,unitVersion:unit.version,fullTranscriptId:edge.full.id,confirmationTranscriptId:edge.confirmation.id,fullAnnotation:a,confirmationAnnotation:b,judgeIdentity:payload.inputId,ruleReuseAudit:audit}
@@ -181,6 +182,11 @@ class BookRecognitionWorkflow {
         if(replacement && hash(replacement)!==hash(edge||null)){await this.saveEdge(item,c,replacement);continue}
         reasons.set(row.key,this.adapter.cacheOnly?'transcription-skipped-cache-only':'missing-aligned-independent-evidence');continue
       }
+      if(this.adapter.fallbackWindow){const seconds=await this.adapter.fallbackWindow(item,row.kind,edge);if(seconds){
+        let replacement;try{replacement=await this.adapter.transcribe(item,unit,c.source,row.kind,edge,{type:'extend-window',seconds})}catch{reasons.set(row.key,'fallback-transcription-unavailable-or-budget');continue}
+        if(replacement&&hash(replacement)!==hash(edge)){await this.saveEdge(item,c,replacement);continue}
+        reasons.set(row.key,'fallback-transcription-unavailable-or-no-progress');continue
+      }}
       await this.persist(item,c,rows.map(r=>r.key===row.key?{...r,status:'model-needed'}:r),'running',round)
       let answer;try{answer=await this.adapter.decide(payload)}catch{reasons.set(row.key,'model-unavailable-or-invalid-response');continue}
       if(!answer){reasons.set(row.key,this.adapter.cacheOnly?'model-cache-miss-cache-only':'model-cache-or-connection-unavailable');continue}

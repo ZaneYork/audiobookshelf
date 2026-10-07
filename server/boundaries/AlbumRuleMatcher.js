@@ -2,6 +2,7 @@
 const { pinyin } = require('pinyin-pro')
 const { hash } = require('./contract')
 const { simplify } = require('./TextNormalization')
+const AnchorExpression=require('./AnchorExpression')
 const VERSION = 'album-rule-v1'
 const normalize = text => [...simplify(String(text).normalize('NFKC'))].filter(c => /[\p{L}\p{N}]/u.test(c)).join('')
 const numeric = c => /^[零〇一二三四五六七八九十百千万两亿\d]$/u.test(c)
@@ -15,10 +16,19 @@ function collapse(chars, indices) {
   return {chars:out,map}
 }
 function compile(value, albumId, references, prior = null) {
-  const fields=['id','name','kind','expression','mode','referenceIds','version']
-  if(!value || Object.keys(value).some(k=>!fields.includes(k)) || !['intro','outro'].includes(value.kind) || !['text','pinyin'].includes(value.mode) || typeof value.expression!=='string' || value.expression.length>1024 || typeof value.name!=='string' || value.name.length>100 || !Array.isArray(value.referenceIds) || !value.referenceIds.length || value.referenceIds.length>8)throw Error('Invalid album rule')
+  const fields=['id','name','kind','expression','mode','referenceIds','version','maxGapSyllables','window'],anchorMode=AnchorExpression.MODES.includes(value?.mode)
+  if(!value || Object.keys(value).some(k=>!fields.includes(k)) || !['intro','outro'].includes(value.kind) || !['text','pinyin',...AnchorExpression.MODES].includes(value.mode) || !anchorMode&&value.maxGapSyllables!==undefined || typeof value.expression!=='string' || value.expression.length>1024 || typeof value.name!=='string' || value.name.length>100 || !Array.isArray(value.referenceIds) || !value.referenceIds.length || value.referenceIds.length>8)throw Error('Invalid album rule')
   const refs=value.referenceIds.map(id=>references.find(r=>r.id===id && r.albumId===albumId && r.kind===value.kind && r.approved===true))
-  if(refs.some(r=>!r) || refs.some(r=>normalize(r.text).length<12 || !Number.isFinite(r.duration) || r.duration<=0))throw Error('Rule needs approved complete-block references from this album')
+  if(refs.some(r=>!r) || refs.some(r=>normalize(r.text).length<(anchorMode?3:12) || !Number.isFinite(r.duration) || r.duration<=0))throw Error('Rule needs approved complete-block references from this album')
+  if(anchorMode){
+    if(value.window!==undefined&&(!value.window||Object.keys(value.window).some(k=>!['initial','fallback'].includes(k))||!Number.isInteger(value.window.initial)||value.window.initial<1||value.window.initial>180||!Number.isInteger(value.window.fallback)||value.window.fallback!==0&&(value.window.fallback<value.window.initial||value.window.fallback>180)))throw Error('Invalid initial/fallback bounded windows')
+    const pattern=AnchorExpression.compile(value.expression,value.mode,value.maxGapSyllables)
+    if(!refs.some(ref=>AnchorExpression.occurrences(pattern,[...ref.text].map(text=>({text}))).length))throw Error('Anchor does not occur in an approved same-album complete block')
+    const identity={name:value.name.trim(),kind:value.kind,expression:pattern.expression,mode:value.mode,referenceIds:[...new Set(value.referenceIds)],maxGapSyllables:pattern.maxGap,...(value.window?{window:{...value.window}}:{})},id=value.id||'rule-'+hash([albumId,value.kind,pattern.expression,value.mode,pattern.maxGap]).slice(0,24)
+    if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,100}$/.test(id))throw Error('Invalid rule ID')
+    const priorIdentity=prior&&Object.fromEntries(Object.keys(identity).map(k=>[k,prior[k]])),version=prior&&hash(identity)===hash(priorIdentity)?prior.version:(prior?.version||0)+1
+    return {id,version,albumId,...identity,engineVersion:VERSION,pattern,parts:pattern.patterns.map(p=>[{tokens:p.map(a=>a.gap?'*':a.choices.join('|')),number:false}]),references:refs}
+  }
   const variants=value.expression.split('||').map(s=>s.trim())
   if(!variants.length || variants.length>6 || variants.some(s=>!s))throw Error('Invalid alternatives')
   const parts=variants.map(v=>{
@@ -69,12 +79,13 @@ function occurrences(pattern, stream, mode) {
   return hits.sort((a,b)=>b.score-a.score || (b.last-b.first)-(a.last-a.first)).slice(0,128)
 }
 function stream(words) { const chars=[],map=[];words.forEach((w,i)=>{for(const c of normalize(w.text||w.word||'')){chars.push(c);map.push([i,i])}});return {chars,map} }
-function negativeHit(rule,texts){return (texts||[]).some(text=>anchors(rule,{words:[...normalize(text)].map(text=>({text,start:0,end:1})),start:0}).length>0)}
+function negativeHit(rule,texts){return !rule.pattern&&(texts||[]).some(text=>anchors(rule,{words:[...normalize(text)].map(text=>({text,start:0,end:1})),start:0}).length>0)}
 function validTranscript(t,unit) {
   if(!t?.realInference || !t.alignmentValid || !t.id || !t.modelId || !t.words?.length || t.words.length>1600 || t.unitId!==unit.id || ![t.start,t.end,t.duration].every(Number.isFinite) || Math.abs(t.end-t.start-t.duration)>.02 || t.start<unit.start-.02 || t.end>unit.end+.25 || t.alignmentComplete===false && !t.excludedInitialUnits?.length && !t.excludedTerminalUnits?.length)return false
   let end=0;for(const w of t.words){if(!Number.isFinite(w.start)||!Number.isFinite(w.end)||w.start<end-1e-6||w.end<=w.start||w.end>t.duration)return false;end=w.end}return true
 }
 function anchors(rule,t) {
+  if(rule.pattern)return AnchorExpression.occurrences(rule.pattern,t.words||[]).map(h=>({...h,text:t.words.slice(h.first,h.last+1).map(w=>w.text||w.word).join(''),start:t.start+t.words[h.first].start,end:t.start+t.words[h.last].end}))
   const s=stream(t.words||[]),all=[]
   for(const variant of rule.parts) {
     const a=occurrences(variant[0],s,rule.mode)
@@ -86,6 +97,7 @@ function anchors(rule,t) {
 function candidate(rule,t,unit,negativeTexts=[]) {
   if(!validTranscript(t,unit))return {ok:false,reason:'invalid-or-incomplete-real-alignment'}
   if(rule.kind==='outro' && t.excludedTerminalUnits?.length)return {ok:false,reason:'unrecognized-terminal-unit-preserved'}
+  if(rule.pattern){const found=anchors(rule,t);return {ok:false,anchorHits:found.length,reason:found.length?'anchor-needs-complete-non-body-proof':'no-anchor-pattern-hit',blocks:found.length?['complete-non-body-proof-required']:[]}}
   const found=anchors(rule,t),accepted=[],blocks=new Set()
   for(const h of found) {
     const body=rule.kind==='intro'?t.words[h.last+1]:t.words[h.first-1]
@@ -131,6 +143,7 @@ function expand(kind,anchor,unit,proof) {
   return {start,end,reasons,anchor:{...anchor},nonBodyEvidenceIds:(proof.nonBodyRanges||[]).filter(r=>r.start<end && r.end>start).map(r=>r.evidenceId)}
 }
 function match(rule,full,confirmation,unit,options={}) {
+  if(rule.pattern)return matchAnchor(rule,full,confirmation,unit,options)
   const a=candidate(rule,full,unit,options.negativeTexts),b=candidate(rule,confirmation,unit,options.negativeTexts)
   const fail=reason=>({ok:false,route:VERSION,ruleId:rule.id,ruleVersion:rule.version,mode:rule.mode,reason,textMatched:a.ok||a.anchorHits>0,candidateBlockReasons:a.ok?b.blocks||[]:a.blocks||[]})
   if(!a.ok)return fail(a.reason);if(!b.ok)return fail('independent-confirmation-'+b.reason)
@@ -141,5 +154,23 @@ function match(rule,full,confirmation,unit,options={}) {
   const range=expand(rule.kind,anchor,unit,proof)
   if(range.start<unit.start || range.end>unit.end || range.end<=range.start || rule.kind==='intro' && unit.end-range.end<10 || rule.kind==='outro' && range.start-unit.start<10)return fail('range-outside-chapter-or-body-context')
   return {ok:true,policy:VERSION,route:VERSION,kind:rule.kind,mode:rule.mode,textMatched:true,ruleId:rule.id,ruleVersion:rule.version,albumId:rule.albumId,engineVersion:VERSION,start:range.start,end:range.end,windowStart:0,text:a.text,fullTranscriptId:full.id,confirmationTranscriptId:confirmation.id,referenceId:a.referenceId,score:Math.min(a.score,b.score),fullBlockScore:a.fullBlockScore,boundaryDelta:delta,anchor:range.anchor,boundaryProof:{...proof,nonBodyRanges:undefined},extensionReasons:range.reasons,nonBodyEvidenceIds:range.nonBodyEvidenceIds,bodyNegative:true,independentConfirmed:true,unitId:unit.id,unitVersion:unit.version}
+}
+function matchAnchor(rule,full,confirmation,unit,options){
+  const found=validTranscript(full,unit)?anchors(rule,full):[],fail=reason=>({ok:false,route:VERSION,ruleId:rule.id,ruleVersion:rule.version,mode:rule.mode,reason,textMatched:found.length>0,candidateBlockReasons:found.length?['complete-non-body-proof-required']:[]}),saved=options.independentReview
+  if(!found.length)return fail('no-anchor-pattern-hit')
+  if(!saved||saved.unitVersion!==unit.version||saved.fullTranscriptId!==full.id||saved.confirmationTranscriptId!==confirmation?.id||!validTranscript(confirmation,unit))return fail('anchor-needs-complete-non-body-proof')
+  if([saved.fullAnnotation,saved.confirmationAnnotation].some(a=>a?.quality?.context!=='adequate'))return fail('anchor-needs-adequate-chapter-context')
+  const Edge=require('./SemanticEdgeAnnotation'),Decision=require('./SemanticEdgeDecision');let decision,a,b
+  try{decision=Decision.decide({transcript:full,annotation:saved.fullAnnotation,judgeIdentity:saved.judgeIdentity},{transcript:confirmation,annotation:saved.confirmationAnnotation,judgeIdentity:saved.judgeIdentity},rule.kind);a=Edge.candidate(full,saved.fullAnnotation,rule.kind);b=Edge.candidate(confirmation,saved.confirmationAnnotation,rule.kind)}catch{return fail('invalid-independent-complete-block-proof')}
+  if(!decision.ok||!a||!b)return fail('independent-complete-block-not-confirmed')
+  const inside=(hit,annotation)=>hit.first>=annotation.firstWord&&hit.last<=annotation.lastWord,aa=found.filter(h=>inside(h,saved.fullAnnotation)),bb=anchors(rule,confirmation).filter(h=>inside(h,saved.confirmationAnnotation))
+  const pairs=aa.flatMap(left=>bb.filter(right=>Math.min(left.end,right.end)-Math.max(left.start,right.start)>.1).map(right=>({left,right}))).sort((x,y)=>Math.min(y.left.score,y.right.score)-Math.min(x.left.score,x.right.score))
+  if(!pairs.length)return fail('anchor-not-within-both-confirmed-non-body-blocks')
+  const {left,right}=pairs[0],first=saved.fullAnnotation.firstWord,last=saved.fullAnnotation.lastWord
+  if(rule.kind==='intro'&&first>0&&!rule.references.some(r=>r.unitId===unit.id&&r.transcriptId===full.id))return fail('anchor-after-body-needs-scoped-complete-reference')
+  if(rule.kind==='outro'&&last!==full.words.length-1||require('./AutomaticPolicy').disallowed(decision.text))return fail('complete-block-body-preservation-veto')
+  const proof={fullTranscriptId:full.id,confirmationTranscriptId:confirmation.id,windowStart:full.start,windowEnd:full.end,firstWord:full.excludedInitialUnits?.length||confirmation.excludedInitialUnits?.length?-1:first,lastWord:last,wordCount:full.words.length,bodyStart:Math.min(a.adjacentBodyStart??unit.end,b.adjacentBodyStart??unit.end),bodyEnd:Math.max(a.adjacentBodyEnd??unit.start,b.adjacentBodyEnd??unit.start),nonBodyRanges:options.nonBodyRanges||[]},range=expand(rule.kind,{start:decision.start,end:decision.end},unit,proof)
+  if(range.start<unit.start||range.end>unit.end||range.end<=range.start||(rule.kind==='intro'?unit.end-range.end:range.start-unit.start)<10)return fail('range-outside-chapter-or-body-context')
+  return {ok:true,policy:VERSION,route:VERSION,recognitionRoute:'bounded-anchor-independent-block-v1',kind:rule.kind,mode:rule.mode,textMatched:true,ruleId:rule.id,ruleVersion:rule.version,albumId:rule.albumId,engineVersion:VERSION,start:range.start,end:range.end,windowStart:0,text:decision.text,fullTranscriptId:full.id,confirmationTranscriptId:confirmation.id,referenceId:rule.references.find(ref=>AnchorExpression.occurrences(rule.pattern,[...ref.text].map(text=>({text}))).length).id,score:Math.min(left.score,right.score),fullBlockScore:decision.textSimilarity,anchor:{start:Math.max(left.start,right.start),end:Math.min(left.end,right.end)},completeBlock:{start:decision.start,end:decision.end},anchorEvidence:{full:{firstWord:left.first,lastWord:left.last,syllableEdits:left.syllableEdits,gapSyllables:left.gapSyllables},confirmation:{firstWord:right.first,lastWord:right.last,syllableEdits:right.syllableEdits,gapSyllables:right.gapSyllables}},boundaryProof:{...proof,nonBodyRanges:undefined},extensionReasons:range.reasons,nonBodyEvidenceIds:range.nonBodyEvidenceIds,bodyNegative:true,independentConfirmed:true,unitId:unit.id,unitVersion:unit.version}
 }
 module.exports={VERSION,normalize,compile,anchors,candidate,match,expand,validTranscript,negativeHit}

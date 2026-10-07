@@ -6,8 +6,9 @@
     <details v-if="state" :open="rules.length > 0" class="rule-editor"><summary class="text-sm cursor-pointer">{{ $strings.BoundaryRuleAlbum }} · {{ rules.length }}</summary>
       <ui-btn small :disabled="busy || disabled || proposing" @click="propose">{{ $strings.BoundaryRuleLearn }}</ui-btn>
       <div v-for="(rule,index) in rules" :key="rule.id || index" class="rule-row py-3 border-b border-gray-600">
-        <div class="flex gap-2 items-center flex-wrap"><label class="text-xs">{{ $strings.BoundaryRuleName }}<input v-model="rule.name" maxlength="100" :disabled="busy || disabled || proposing" @input="invalidate" /></label><select v-model="rule.mode" :disabled="busy || disabled || proposing" :aria-label="$strings.BoundaryRuleMode" @change="invalidate"><option value="pinyin">{{ $strings.BoundaryRulePinyin }}</option><option value="text">{{ $strings.BoundaryRuleText }}</option></select><span class="text-sm">{{ $strings[rule.kind === 'intro' ? 'BoundaryIntro' : 'BoundaryOutro'] }}</span><ui-btn small :disabled="busy || disabled || proposing" @click="remove(index)">{{ $strings.ButtonRemove }}</ui-btn></div>
+        <div class="flex gap-2 items-center flex-wrap"><label class="text-xs">{{ $strings.BoundaryRuleName }}<input v-model="rule.name" maxlength="100" :disabled="busy || disabled || proposing" @input="invalidate" /></label><select v-model="rule.mode" :disabled="busy || disabled || proposing" :aria-label="$strings.BoundaryRuleMode" @change="changeMode(rule)"><option value="pinyin">{{ $strings.BoundaryRulePinyin }}</option><option value="text">{{ $strings.BoundaryRuleText }}</option><option value="syllables">{{ $strings.BoundaryRuleSyllables }}</option><option value="han-pattern">{{ $strings.BoundaryRuleHanPattern }}</option></select><span class="text-sm">{{ $strings[rule.kind === 'intro' ? 'BoundaryIntro' : 'BoundaryOutro'] }}</span><ui-btn small :disabled="busy || disabled || proposing" @click="remove(index)">{{ $strings.ButtonRemove }}</ui-btn></div>
         <label class="block text-xs mt-2">{{ $strings.BoundaryRuleExpression }}<textarea v-model="rule.expression" rows="3" maxlength="1024" :disabled="busy || disabled || proposing" @input="invalidate" /></label>
+        <div v-if="isAnchor(rule)" class="text-xs mt-2 flex flex-wrap gap-2 items-center"><label>{{ $strings.BoundaryRuleGap }}<input v-model.number="rule.maxGapSyllables" type="number" min="0" max="32" class="gap-limit" :disabled="busy || disabled || proposing" @input="invalidate" /></label><details><summary>{{ $strings.BoundaryRuleWindow }}</summary><label>{{ $strings.BoundaryRuleInitial }}<input :value="rule.window ? rule.window.initial : 60" type="number" min="1" max="180" :disabled="busy || disabled || proposing" @change="windowChange(rule,'initial',$event)" /></label><label>{{ $strings.BoundaryRuleFallback }}<input :value="rule.window ? rule.window.fallback : 0" type="number" min="0" max="180" :disabled="busy || disabled || proposing" @change="windowChange(rule,'fallback',$event)" /></label></details></div>
       </div>
       <div class="flex gap-2 flex-wrap my-3"><ui-btn v-for="kind in ['intro','outro']" :key="kind" small :disabled="busy || disabled || proposing || !references(kind).length" @click="add(kind)">{{ $strings.BoundaryRuleAdd }} · {{ $strings[kind === 'intro' ? 'BoundaryIntro' : 'BoundaryOutro'] }}</ui-btn><ui-btn small :disabled="busy || disabled || proposing" @click="preview">{{ $strings.BoundaryRulePreview }}</ui-btn><ui-btn v-if="result" small :disabled="busy || disabled || proposing || previewStale" @click="apply">{{ $strings.BoundaryRuleApply }}</ui-btn></div>
       <p class="text-xs text-gray-400">{{ $strings.BoundaryRuleSyntax }}</p>
@@ -28,6 +29,9 @@ export default {
     time(value){const n=Math.max(0,Number(value)||0);return `${Math.floor(n/60)}:${(n%60).toFixed(2).padStart(5,'0')}`},
     ruleName(id){return this.rules.find(r=>r.id===id)?.name || id},
     references(kind){return (this.state?.references||[]).filter(r=>r.kind===kind)},
+    isAnchor(rule){return ['syllables','han-pattern'].includes(rule.mode)},
+    changeMode(rule){if(this.isAnchor(rule))this.$set(rule,'maxGapSyllables',rule.maxGapSyllables ?? 12);else{this.$delete(rule,'maxGapSyllables');this.$delete(rule,'window')}this.invalidate()},
+    windowChange(rule,field,event){this.$set(rule,'window',{initial:60,fallback:0,...rule.window,[field]:Number(event.target.value)});this.invalidate()},
     invalidate(){this.result=null;this.page=0;this.previewStale=false;this.approvals={}},
     remove(index){this.rules.splice(index,1);this.invalidate()},
     add(kind){this.rules.push({name:this.$strings[kind==='intro'?'BoundaryIntro':'BoundaryOutro'],kind,mode:'pinyin',expression:'',referenceIds:this.references(kind).slice(0,3).map(r=>r.id)});this.invalidate()},
@@ -50,5 +54,5 @@ export default {
 <style scoped>
 .rule-editor { border:1px solid #555;border-radius:.25rem;padding:.6rem; }
 .rule-row input,.rule-row select,.rule-row textarea { color:inherit;background:var(--color-primary);border:1px solid #666;border-radius:.25rem;padding:.35rem;max-width:100%;min-width:0; }
-.rule-row input { display:block;width:12rem; }.rule-row textarea { display:block;width:100%;margin-top:.3rem; }.rule-preview li { overflow-wrap:anywhere; }
+.rule-row input { display:block;width:12rem; }.rule-row input.gap-limit { width:5rem; }.rule-row textarea { display:block;width:100%;margin-top:.3rem; }.rule-preview li { overflow-wrap:anywhere; }
 </style>
