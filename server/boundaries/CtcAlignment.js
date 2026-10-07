@@ -8,7 +8,7 @@ class CtcAlignment {
   async align(item,unit,raw,assetRevision){
     const manager=this.automatic.manager,proofs=[];for(const p of unit.parts)proofs.push([p.fileId,(await manager.sourceIdentity.inspect(p.track)).signature])
     const identity=await this.identity(),key='tiered-ctc-'+hash([assetRevision,proofs,unit.id,raw.id,raw.text,[raw.start,raw.end],identity])
-    const materialize = result => ({...raw,...result,id:key+'-forced',recognitionTranscriptId:raw.id,recognitionModelId:raw.modelId,modelId:'paired-ctc-'+hash([raw.modelId,identity]),ctcAlignment:{cacheKey:key,mode:'forced',result},realInference:true})
+    const materialize = result => ({...raw,...result,id:key+'-forced',recognitionTranscriptId:raw.id,recognitionModelId:raw.modelId,modelId:'paired-ctc-'+hash([raw.modelId,identity]),ctcAlignment:{cacheKey:key,mode:'forced',result},alignmentRecovery:{available:true,engineVersion:VERSION,alignmentValid:result.alignmentValid===true,reason:result.alignmentReason||null},realInference:true})
     const cached=await manager.read(key);if(cached)return materialize(cached.ctcAlignment.result)
     const kind=['intro','outro'].includes(raw.kind)?raw.kind:Math.abs(raw.start-unit.start)<=.02?'intro':'outro'
     await this.automatic.charge(item,unit,kind,[raw.start,raw.end],true)

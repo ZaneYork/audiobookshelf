@@ -264,6 +264,8 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   assert.equal(await a.prepareAlignment(item,c),true);assert.equal(aligned,2)
   const next={...await manager.albumRules.context(item),recognitionUnitIds:c.recognitionUnitIds};assert.equal(await a.prepareAlignment(item,next),false);assert.equal(aligned,2)
   assert.equal(next.corpus.edges[2].full.alignmentRecovery.engineVersion,undefined)
+  next.corpus.edges[0].full.alignmentRecovery={available:false,reason:'inherited-old-error'};next.corpus.edges[0].full.ctcAlignment={mode:'forced',result:{alignmentValid:false}};await manager.write('album-rule-corpus-'+hash(item.id),next.corpus)
+  assert.equal(await a.prepareAlignment(item,{...await manager.albumRules.context(item),recognitionUnitIds:c.recognitionUnitIds}),false);assert.equal(aligned,2,'stored CTC result must not be recursively aligned again')
   await manager.write(manager.key(item.id),{...c.manual,chapterEdits:{[model.units[1].chapterId]:model.units[1].version}})
   assert.equal(await a.prepareAlignment(item,{...await manager.albumRules.context(item),recognitionUnitIds:[model.units[1].id]}),false)
  })

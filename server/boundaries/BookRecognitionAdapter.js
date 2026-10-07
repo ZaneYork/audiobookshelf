@@ -14,7 +14,7 @@ class BookRecognitionAdapter {
       const unit=c.model.units.find(u=>u.id===edge.unitId)
       if(!unit||c.recognitionUnitIds&&!c.recognitionUnitIds.includes(unit.id)||c.manual?.chapterEdits?.[unit.chapterId]===unit.version){edges.push(edge);continue}
       const next={...edge}
-      for(const role of ['full','confirmation']){const t=edge[role];if(t?.alignmentRecovery?.available!==false||t.alignmentRecovery.engineVersion===version)continue;next[role]=await tiered.align(item,unit,t,c.source.assetRevision,'paraformer-zh')}
+      for(const role of ['full','confirmation']){const t=edge[role];if(t?.ctcAlignment||t?.alignmentRecovery?.available!==false||t.alignmentRecovery.engineVersion===version)continue;next[role]=await tiered.align(item,unit,t,c.source.assetRevision,'paraformer-zh')}
       changed=changed||hash(next)!==hash(edge);edges.push(next)
     }
     if(!changed)return false
