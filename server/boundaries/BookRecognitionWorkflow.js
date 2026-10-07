@@ -71,7 +71,10 @@ class BookRecognitionWorkflow {
   }
   payload(item,c,row,round){
     const edge=c.corpus.edges.find(e=>e.key===row.key)
-    const data={version:1,workflowVersion:VERSION,albumId:item.id,assetRevision:c.source.assetRevision,geometryRevision:c.model.geometryRevision,ruleRevision:c.state.revision,markerRevision:c.markerRevision,corpusRevision:c.corpusRevision,
+    // Other chapters' ASR writes change corpusRevision but do not change this
+    // decision. Version checks still use stamp(c) when accepting the result;
+    // model cache identity contains only actual supplied decision inputs.
+    const data={version:1,decisionContract:'book-recognition-actions-v2',workflowVersion:VERSION,albumId:item.id,assetRevision:c.source.assetRevision,geometryRevision:c.model.geometryRevision,ruleRevision:c.state.revision,markerRevision:c.markerRevision,
       ...(c.recognitionUnitIds?{recognitionUnitIds:c.recognitionUnitIds}:{}),rules:c.state.rules.map(publicRule),references:c.corpus.references.map(({id,kind,text,duration})=>({id,kind,text,duration})),negativeExamples:c.corpus.negativeTexts||[],target:{key:row.key,unitId:row.unitId,kind:row.kind,reason:row.reason,failedRules:row.ruleAttempts,full:edge?.full?{id:edge.full.id,annotationInput:annotationInput(edge.full,row.kind)}:null,confirmation:edge?.confirmation?{id:edge.confirmation.id,annotationInput:annotationInput(edge.confirmation,row.kind)}:null}}
     // Round number is deliberately outside cache identity: an unchanged input
     // must reuse its result and stop on no progress rather than bill again.

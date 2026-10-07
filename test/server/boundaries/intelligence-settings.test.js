@@ -30,4 +30,14 @@ describe('Shared intelligent service connection', () => {
     for (const input of [ { taskId: '', messages: [] }, { taskId: 'fixture', messages: [{ role: 'tool', content: 'fixture' }] }, { taskId: 'fixture', messages: [{ role: 'user', content: 'fixture' }], maxOutputTokens: 32769 } ]) await assert.rejects(() => manager.intelligence.completeJSON(input))
     assert.equal(calls, 0)
   })
+  it('classifies malformed content without exposing it in serialized errors', async () => {
+    const http=require('node:http'),server=http.createServer((_req,res)=>res.end(JSON.stringify({choices:[{message:{content:'{"invalid": ...}'}}]})))
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+    try {
+      await manager.intelligence.save({enabled:true,baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'fixture',expectedRevision:''})
+      await assert.rejects(manager.intelligence.completeJSON({taskId:'fixture',messages:[{role:'user',content:'Synthetic content only.'}],maxOutputTokens:64}),error=>{
+        assert.equal(error.code,'invalid-json-response');assert.equal(error.responseContent,'{"invalid": ...}');assert.ok(!JSON.stringify(error).includes('invalid":'));return true
+      })
+    } finally { await new Promise(resolve=>server.close(resolve)) }
+  })
 })

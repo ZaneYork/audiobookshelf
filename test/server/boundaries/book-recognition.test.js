@@ -223,4 +223,29 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   manager.intelligence.context=()=>{throw Error('Network-capable connection must not be resolved')};const a=new BookRecognitionAdapter(manager,{cacheOnly:true}),input={version:1,inputId:'exact-input'}
   assert.equal(await a.decide(input),null);assert.equal(await a.transcribe(),null);const cached={version:1,inputId:input.inputId,actions:[]};await manager.write('book-rule-decision-'+hash(input),{inputId:input.inputId,answer:cached});assert.deepEqual(await a.decide(input),cached)
  })
+ it('repairs malformed provider JSON once and reuses its cached result instead of repeating the original request',async()=>{
+  const a=new BookRecognitionAdapter(manager),input={version:1,inputId:'format-input'},requests=[]
+  const bad=()=>{const e=Error('Invalid JSON model response');e.code='invalid-json-response';Object.defineProperty(e,'responseContent',{value:'{"version":1,...}'});return e}
+  const result={version:1,inputId:input.inputId,actions:[]}
+  manager.intelligence.context=async()=>({identity:'model-v1',completeJSON:async request=>{requests.push(request);if(requests.length===1)throw bad();return result}})
+  assert.deepEqual(await a.decide(input),result);assert.equal(requests.length,2)
+  assert.equal(requests[1].messages.at(-2).content,'{"version":1,...}')
+  assert.deepEqual(await a.decide(input),result);assert.equal(requests.length,2)
+ })
+ it('keeps a target decision cached when only another chapter transcript changes',async()=>{
+  const a=new BookRecognitionAdapter(manager),c=await manager.albumRules.context(item),row=manager.bookRecognition.rows(c,manager.albumRules.evaluate(c.state.rules,c))[0],first=manager.bookRecognition.payload(item,c,row,0);let requests=0
+  manager.intelligence.context=async()=>({identity:'model-v1',completeJSON:async()=>{requests++;return {version:1,inputId:first.inputId,actions:[]}}})
+  await a.decide(first)
+  const changed=structuredClone(c.corpus);changed.edges[2].full.text='Changed another chapter';await manager.write('album-rule-corpus-'+hash(item.id),changed)
+  const next=await manager.albumRules.context(item),second=manager.bookRecognition.payload(item,next,row,1)
+  assert.notEqual(next.corpusRevision,c.corpusRevision);assert.equal(second.inputId,first.inputId);await a.decide(second);assert.equal(requests,1)
+  changed.edges[0].full.words[0].text='改';await manager.write('album-rule-corpus-'+hash(item.id),changed)
+  assert.notEqual(manager.bookRecognition.payload(item,await manager.albumRules.context(item),row,2).inputId,first.inputId)
+ })
+ it('caches a failed JSON repair and does not retry either malformed response for the same input and provider',async()=>{
+  const a=new BookRecognitionAdapter(manager),input={version:1,inputId:'bad-input'};let requests=0
+  manager.intelligence.context=async()=>({identity:'model-v1',completeJSON:async()=>{requests++;const e=Error('Invalid JSON model response');e.code='invalid-json-response';Object.defineProperty(e,'responseContent',{value:'{"version":1,...}'});throw e}})
+  await assert.rejects(a.decide(input),e=>e.code==='invalid-json-response');assert.equal(requests,2)
+  await assert.rejects(a.decide(input),e=>e.code==='invalid-json-response');assert.equal(requests,2)
+ })
 })
