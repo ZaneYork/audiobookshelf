@@ -184,6 +184,12 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   const r=before.state.rules[0],result=await manager.bookRecognition.actions(item,user,before,row,payload,{version:1,inputId:payload.inputId,actions:[{type:'upsert-rule',rule:{name:'Cosmetic paraphrase',kind:r.kind,expression:r.expression,mode:r.mode,referenceIds:r.referenceIds}}]},new Map())
   assert.equal(result.changed,false);assert.equal((await manager.albumRules.context(item)).state.revision,before.state.revision)
  })
+ it('rejects an automatic rewrite that changes rule versions without resolving another edge',async()=>{
+  corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus);await run()
+  const before=await manager.albumRules.context(item),row=(await manager.bookRecognition.status(item)).rows.find(r=>r.key==='0-outro'),payload=manager.bookRecognition.payload(item,before,row,0),rule=before.state.rules[0]
+  const result=await manager.bookRecognition.actions(item,user,before,row,payload,{version:1,inputId:payload.inputId,actions:[{type:'upsert-rule',rule:{...require('../../../server/boundaries/AlbumRules').publicRule(rule),expression:rule.expression+'||'+rule.expression}}]},new Map())
+  assert.equal(result.changed,false);assert.equal(result.reason,'rule-proposal-no-new-safe-coverage');assert.equal((await manager.albumRules.context(item)).state.revision,before.state.revision)
+ })
  it('distinguishes text matching from a cold-open context veto, and records the actual new evidence without changing the rule',async()=>{
   const cold='人物先说话',edge=corpus.edges.find(e=>e.key==='1-intro');edge.full.words.unshift(...word(cold,0));edge.confirmation.words.unshift(...word(cold,0))
   corpus.references=[{id:'ref',albumId:item.id,unitId:model.units[0].id,kind:'intro',text:opening,duration:opening.length*.1,approved:true}];await manager.write('album-rule-corpus-'+hash(item.id),corpus)

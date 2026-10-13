@@ -119,6 +119,14 @@ class BookRecognitionWorkflow {
           const identity=Matcher.compile(action.rule,item.id,c.corpus.references),active=c.state.rules.find(r=>r.id===identity.id)
           const prior=drafts.find(r=>r.id===identity.id),compiled=Matcher.compile({...action.rule,name:active?.name||action.rule.name},item.id,c.corpus.references,active)
           if(Matcher.negativeHit(compiled,c.corpus.negativeTexts)||!this.manager.albumRules.evaluate([compiled],c).counts.matched)throw Error('No safe independently confirmed rule hit')
+          if(active&&compiled.version!==active.version){
+            const before=this.manager.albumRules.evaluate(c.state.rules,c),after=this.manager.albumRules.evaluate(c.state.rules.map(rule=>rule.id===compiled.id?compiled:rule),c)
+            // Rephrasing an already working rule without resolving a new edge
+            // only invalidates every model cache on the next resume. Explicit
+            // human edits and independently confirmed annotations remain free
+            // to revise a boundary through their dedicated paths.
+            if(!after.rows.some(row=>row.status==='matched'&&before.rows.find(old=>old.key===row.key)?.status!=='matched')){reason='rule-proposal-no-new-safe-coverage';continue}
+          }
           drafts=drafts.filter(r=>r.id!==compiled.id);drafts.push(publicRule(compiled));changed=changed||hash(prior||null)!==hash(publicRule(compiled))
         }catch{reason='unsafe-rule-proposal-rejected'}
       }else if(action.type==='remove-rule'){
