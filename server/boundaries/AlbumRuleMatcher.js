@@ -81,7 +81,7 @@ function occurrences(pattern, stream, mode) {
 function stream(words) { const chars=[],map=[];words.forEach((w,i)=>{for(const c of normalize(w.text||w.word||'')){chars.push(c);map.push([i,i])}});return {chars,map} }
 function negativeHit(rule,texts){return !rule.pattern&&(texts||[]).some(text=>anchors(rule,{words:[...normalize(text)].map(text=>({text,start:0,end:1})),start:0}).length>0)}
 function validTranscript(t,unit) {
-  if(!t?.realInference || !t.alignmentValid || !t.id || !t.modelId || !t.words?.length || t.words.length>1600 || t.unitId!==unit.id || ![t.start,t.end,t.duration].every(Number.isFinite) || Math.abs(t.end-t.start-t.duration)>.02 || t.start<unit.start-.02 || t.end>unit.end+.25 || t.alignmentComplete===false && !t.excludedInitialUnits?.length && !t.excludedTerminalUnits?.length)return false
+  if(!t?.realInference || !require('./AlignmentEvidence').inspectable(t) || !t.id || !t.modelId || !t.words?.length || t.words.length>1600 || t.unitId!==unit.id || ![t.start,t.end,t.duration].every(Number.isFinite) || Math.abs(t.end-t.start-t.duration)>.02 || t.start<unit.start-.02 || t.end>unit.end+.25 || t.alignmentComplete===false && !require('./AlignmentEvidence').scoped(t) && !t.excludedInitialUnits?.length && !t.excludedTerminalUnits?.length)return false
   let end=0;for(const w of t.words){if(!Number.isFinite(w.start)||!Number.isFinite(w.end)||w.start<end-1e-6||w.end<=w.start||w.end>t.duration)return false;end=w.end}return true
 }
 function anchors(rule,t) {
@@ -102,6 +102,7 @@ function candidate(rule,t,unit,negativeTexts=[]) {
   for(const h of found) {
     const body=rule.kind==='intro'?t.words[h.last+1]:t.words[h.first-1]
     if(!body || rule.kind==='outro' && h.last!==t.words.length-1){blocks.add('adjacent-body-or-terminal-completeness');continue}
+    if(!require('./AlignmentEvidence').boundary(t,h.first,h.last,rule.kind)){blocks.add('unsupported-candidate-or-adjacent-body');continue}
     const preservation=require('./SemanticEdgeAnnotation').preservationIssue(t,{firstWord:h.first,lastWord:h.last},rule.kind);if(preservation){blocks.add(preservation);continue}
     const duration=h.end-h.start
     if(duration<1 || duration>90 || duration>(unit.end-unit.start)*.45){blocks.add('block-duration-or-chapter-body-limit');continue}

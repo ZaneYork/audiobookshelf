@@ -26,7 +26,7 @@ async function snapshot(manager, item, manifest, episodeId = null) {
   if (same) for (const segment of [...automatic.segments || []].sort((a,b)=>a.start-b.start)) {
     if (!patterns.has(segment.evidence?.patternId) && !semantics.has(segment.evidence?.semanticEvidenceId)) continue
     const owner=ownerOf(model.units,segment.start)
-    if(!owner || segment.end>owner.end || manifest.chapterEdits?.[owner.chapterId]===owner.version)continue
+    if(!owner || segment.end>owner.end || require('./ManualEdges').locked(manifest,owner,segment.kind))continue
     while(cursor<occupied.length && occupied[cursor].end<=segment.start)cursor++
     if(segment.start<acceptedEnd || occupied[cursor]?.start<segment.end)continue
     merged.push({...segment,reviewStatus:'approved'});acceptedEnd=segment.end
@@ -42,23 +42,27 @@ async function snapshot(manager, item, manifest, episodeId = null) {
   return {
     ...manifest, segments: displayed, manifestRevision: hash(overlay.albumRuleRevision?[manifest.assetRevision,manifest.enabled,displayed,overlay.albumRuleRevision]:[manifest.assetRevision,manifest.enabled,displayed]),
     chapterModel: model.state,
-    logicalChapters: model.units.map(unit => ({ id: unit.chapterId, unitId: unit.id, version: unit.version, metadataId: unit.metadataId, kind: unit.kind, title: unit.title, sourceName: unit.parts[0]?.track.metadata?.filename || '', start: unit.start, end: unit.end, parts: unit.parts.map(({fileId,start,end,fileStart,fileEnd})=>({fileId,start,end,fileStart,fileEnd})), chapterRevision: hash([manifest.assetRevision,unit.version,groups.get(unit.id),manifest.chapterEdits?.[unit.chapterId]||null]), edgeStates:Object.fromEntries(['intro','outro'].map(kind=>{const locked=manifest.chapterEdits?.[unit.chapterId]===unit.version,present=groups.get(unit.id).some(s=>s.kind===kind&&s.reviewStatus==='approved');return [kind,edgeStates.get(unit.id+':'+kind)||{status:locked?'manual-locked':present?'present':'queued',reason:locked?'manual-locked':present?null:'not-started'}]})), recognitionState: manifest.chapterEdits?.[unit.chapterId]===unit.version ? groups.get(unit.id).length?'reviewed':'no-markers' : groups.get(unit.id).some(s=>s.reviewStatus==='approved')?'marked':same && processed.has(unit.id) ? uncertain.has(unit.id) ? 'uncertain' : groups.get(unit.id).length?'analyzed':'uncertain' : 'pending' })),
-    recognition: workflow ? {state:workflow.state,total:workflow.total,completed:workflow.completed,counts:workflow.counts,reason:workflow.reason,round:workflow.round} : run && run.assetRevision === manifest.assetRevision ? { state:run.state,total:run.total,completed:run.completed } : { state:'idle',total:model.units.length,completed:model.units.filter(u=>groups.get(u.id).some(s=>s.reviewStatus==='approved') || manifest.chapterEdits?.[u.chapterId]===u.version || processed.has(u.id)).length }
+    logicalChapters: model.units.map(unit => ({ id: unit.chapterId, unitId: unit.id, version: unit.version, metadataId: unit.metadataId, kind: unit.kind, title: unit.title, manualEdges:Object.fromEntries(['intro','outro'].map(kind=>[kind,require('./ManualEdges').state(manifest,unit,kind)])), sourceName: unit.parts[0]?.track.metadata?.filename || '', start: unit.start, end: unit.end, parts: unit.parts.map(({fileId,start,end,fileStart,fileEnd})=>({fileId,start,end,fileStart,fileEnd})), chapterRevision: hash([manifest.assetRevision,unit.version,groups.get(unit.id),manifest.chapterEdits?.[unit.chapterId]||null,manifest.edgeEdits?.[unit.chapterId]||null]), edgeStates:Object.fromEntries(['intro','outro'].map(kind=>{const locked=require('./ManualEdges').locked(manifest,unit,kind),present=groups.get(unit.id).some(s=>s.kind===kind&&s.reviewStatus==='approved');return [kind,edgeStates.get(unit.id+':'+kind)||{status:locked?'manual-locked':present?'present':'queued',reason:locked?'manual-locked':present?null:'not-started'}]})), recognitionState: require('./ManualEdges').chapterLocked(manifest,unit) ? groups.get(unit.id).length?'reviewed':'no-markers' : groups.get(unit.id).some(s=>s.reviewStatus==='approved')?'marked':same && processed.has(unit.id) ? uncertain.has(unit.id) ? 'uncertain' : groups.get(unit.id).length?'analyzed':'uncertain' : 'pending' })),
+    recognition: workflow ? {state:workflow.state,total:workflow.total,completed:workflow.completed,counts:workflow.counts,reason:workflow.reason,round:workflow.round} : run && run.assetRevision === manifest.assetRevision ? { state:run.state,total:run.total,completed:run.completed } : { state:'idle',total:model.units.length,completed:model.units.filter(u=>groups.get(u.id).some(s=>s.reviewStatus==='approved') || require('./ManualEdges').chapterLocked(manifest,u) || processed.has(u.id)).length }
   }
 }
 function ownerOf(units,position){let lo=0,hi=units.length;while(lo<hi){const mid=(lo+hi)>>1;if(units[mid].start<=position)lo=mid+1;else hi=mid}const unit=units[lo-1];return unit && position<unit.end?unit:null}
 function owned(segments,unit){return segments.filter(s=>s.start>=unit.start && s.start<unit.end)}
-async function put(manager,item,input){
-  if(!input || Object.keys(input).some(k=>!['chapterId','chapterVersion','assetRevision','expectedChapterRevision','intro','outro'].includes(k)))throw Error('Invalid chapter edit')
+async function put(manager,item,input,user=null){
+  if(!input || Object.keys(input).some(k=>!['chapterId','chapterVersion','assetRevision','expectedChapterRevision','intro','outro','edgeReviews'].includes(k)))throw Error('Invalid chapter edit')
   const model=chapters(item),unit=model.units.find(u=>u.chapterId===input.chapterId),source=await manager.sourceEnvelope(item.getTrackList(null),0,true)
   if(!unit || unit.version!==input.chapterVersion || source.assetRevision!==input.assetRevision){const error=Error('Chapter source changed');error.status=409;throw error}
+  const edgeReviews=input.edgeReviews
+  if(edgeReviews!==undefined && (!edgeReviews || Array.isArray(edgeReviews) || Object.keys(edgeReviews).some(k=>!['intro','outro'].includes(k)) || !['intro','outro'].every(k=>['preserve','unreviewed','present','none'].includes(edgeReviews[k]))))throw Error('Invalid edge review states')
   const replacements=[]
   for(const kind of ['intro','outro']){
+    if(edgeReviews && ['preserve','unreviewed'].includes(edgeReviews[kind]))continue
     const values=input[kind]===null?[]:Array.isArray(input[kind])?input[kind]:[input[kind]]
+    if(edgeReviews && (edgeReviews[kind]==='none' ? values.length!==0 : values.length===0))throw Error('Review state and intervals disagree')
     if(values.length>50)throw Error('Too many chapter markers')
     for(const value of values){
     if(!value || !Number.isFinite(value.start) || !Number.isFinite(value.end) || value.start<0 || value.end<=value.start || value.end>unit.end-unit.start)throw Error('Boundary outside chapter')
-    replacements.push({id:'chapter-'+hash([unit.chapterId,kind,value.start,value.end]),chapterId:unit.chapterId,chapterVersion:unit.version,unitId:unit.id,kind,start:unit.start+value.start,end:unit.start+value.end,reviewStatus:'approved',evidence:{approval:'manual-chapter-edit'}})
+    replacements.push({id:'chapter-'+hash([unit.chapterId,kind,value.start,value.end]),chapterId:unit.chapterId,chapterVersion:unit.version,unitId:unit.id,kind,start:unit.start+value.start,end:unit.start+value.end,reviewStatus:'approved',evidence:{approval:'manual-chapter-edit',...(user?.id?{reviewerId:user.id}:{} )}})
     }
   }
   if(replacements.reduce((n,s)=>n+s.end-s.start,0)>=unit.end-unit.start)throw Error('Cannot skip all chapter content')
@@ -68,8 +72,14 @@ async function put(manager,item,input){
     const base=latest?.assetRevision===source.assetRevision?latest:{version:1,enabled:true,state:'ready',...source,manifestRevision:'',segments:[]}
     const current=await snapshot(manager,item,base),chapter=current.logicalChapters.find(c=>c.id===unit.chapterId)
     if(input.expectedChapterRevision!==chapter.chapterRevision){const error=Error('Chapter markers changed');error.status=409;throw error}
-    const segments=[...current.segments.filter(s=>!owned([s],unit).length),...replacements]
-    saved={...validate({...base,enabled:true,segments},source.assetRevision,source.duration),itemId:item.id,episodeId:null,origin:'manual',chapterEdits:{...(base.chapterEdits||{}),[unit.chapterId]:unit.version}}
+    const segments=[...current.segments.filter(s=>!owned([s],unit).length || edgeReviews?.[s.kind]==='preserve'),...replacements]
+    const edits={...(base.edgeEdits?.[unit.chapterId]||{})},now=Date.now()
+    for(const kind of ['intro','outro']){
+      if(edgeReviews?.[kind]==='preserve')continue
+      const status=edgeReviews?.[kind] || (replacements.some(s=>s.kind===kind)?'present':'none')
+      edits[kind]={unitVersion:unit.version,status,reviewerId:user?.id||null,reviewedAt:now,revision:hash([unit.version,kind,status,replacements.filter(s=>s.kind===kind),now])}
+    }
+    saved={...validate({...base,enabled:true,segments},source.assetRevision,source.duration),itemId:item.id,episodeId:null,origin:'manual',chapterEdits:{...(base.chapterEdits||{}),...(!edgeReviews?{[unit.chapterId]:unit.version}:{})},edgeEdits:{...(base.edgeEdits||{}),[unit.chapterId]:edits}}
     manager.generations.set(key,(manager.generations.get(key)||0)+1)
     return saved
   })

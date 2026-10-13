@@ -93,7 +93,7 @@ class BoundaryManager {
       if (manual?.origin === 'manual' && manual.assetRevision === assetRevision && (review || manual.enabled)) {
         if (review) return manual
         if (item.mediaType === 'book' && !episodeId) {
-          if(manual.chapterEdits){const snapshot=await require('./ChapterReview').snapshot(this,item,manual,episodeId);manual={...manual,segments:snapshot.segments,manifestRevision:snapshot.manifestRevision}}
+          if(manual.chapterEdits||manual.edgeEdits){const snapshot=await require('./ChapterReview').snapshot(this,item,manual,episodeId);manual={...manual,segments:snapshot.segments,manifestRevision:snapshot.manifestRevision}}
           else manual=await this.albumRules.overlay(item,manual)
         }
         if (user && !episodeId && item.mediaType === 'book') {
@@ -144,6 +144,7 @@ class BoundaryManager {
         result.templateRevision = latest.templateRevision
         result.analyzedFileIds = latest.analyzedFileIds
         if(latest.chapterEdits)result.chapterEdits = latest.chapterEdits
+        if(latest.edgeEdits)result.edgeEdits = latest.edgeEdits
       }
       return result
     })

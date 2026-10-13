@@ -25,7 +25,15 @@ function proof(edge, unit, c) {
     return result.ok ? {...saved,decision:result} : null
   } catch { return null }
 }
-function review(edge,unit,c){return proof(edge,unit,c)?.decision||null}
+function referenceProof(edge,unit,c){
+  const independent=proof(edge,unit,c)
+  if(independent)return independent
+  const human=edge.humanReview
+  if(!human || human.approval!=='human-edge-review' || human.assetRevision!==c.source.assetRevision || human.geometryRevision!==c.model.geometryRevision || human.unitVersion!==unit.version || human.fullTranscriptId!==edge.full?.id || !c.corpus.references.some(r=>r.id===human.referenceId&&r.evidence?.reviewRevision===human.reviewRevision))return null
+  const decision=require('./SemanticEdgeAnnotation').candidate(edge.full,human.fullAnnotation,edge.kind)
+  return decision?{...human,decision:{...decision,ok:true},humanReviewed:true}:null
+}
+function review(edge,unit,c){return referenceProof(edge,unit,c)?.decision||null}
 function window(edge, unit, c) {
   const metadata = edge?.acousticWindow, cached = c.acousticWindows?.get(metadata?.cacheKey)
   const w = metadata ? {...cached,...metadata} : null
@@ -51,7 +59,7 @@ function match(rule, edge, unit, c, edges, units) {
     const sourceWindow = window(sourceEdge, sourceUnit, c)
     if (!sourceWindow) continue
     let label
-    try { label = Known.match({albumId:rule.albumId, assetRevision:c.source.assetRevision, unitId:sourceUnit.id, kind:edge.kind, transcript:sourceEdge.full, annotation:(sourceEdge.independentReview||sourceEdge.modelResolution).fullAnnotation, window:sourceWindow}, {albumId:rule.albumId, assetRevision:c.source.assetRevision, unitId:unit.id, kind:edge.kind, transcript:edge.full, window:targetWindow}, {unitId:unit.id, kind:opposite.kind, window:oppositeWindow}) } catch { continue }
+    try { label = Known.match({albumId:rule.albumId, assetRevision:c.source.assetRevision, unitId:sourceUnit.id, kind:edge.kind, transcript:sourceEdge.full, annotation:referenceProof(sourceEdge,sourceUnit,c).fullAnnotation, window:sourceWindow}, {albumId:rule.albumId, assetRevision:c.source.assetRevision, unitId:unit.id, kind:edge.kind, transcript:edge.full, window:targetWindow}, {unitId:unit.id, kind:opposite.kind, window:oppositeWindow}) } catch { continue }
     if (!label || label.firstWord !== a.firstWord || label.lastWord !== a.lastWord || Math.max(Math.abs(label.start-a.start), Math.abs(label.end-a.end)) > .002) continue
     const proof = {fullTranscriptId:edge.full.id, confirmationTranscriptId:null, windowStart:edge.full.start, windowEnd:edge.full.end, firstWord:edge.full.excludedInitialUnits?.length?-1:a.firstWord, lastWord:a.lastWord, wordCount:edge.full.words.length, bodyStart:a.bodyStart, bodyEnd:a.bodyEnd, nonBodyRanges:edge.nonBodyRanges||[]}
     const range = Matcher.expand(edge.kind, {start:a.start,end:a.end}, unit, proof)
@@ -66,8 +74,8 @@ function anchoredTemplate(rule,edge,unit,c,edges,units){
   if(!anchors.length||!targetWindow||!oppositeWindow)return null
   const references=[...new Map([...rule.references,...c.corpus.references.filter(r=>r.albumId===rule.albumId&&r.kind===edge.kind&&r.approved)].map(r=>[r.id,r])).values()]
   for(const ref of references){
-    const sourceUnit=units.get(ref.unitId),sourceEdge=edges.get(ref.unitId+':'+edge.kind),saved=sourceUnit&&sourceEdge&&proof(sourceEdge,sourceUnit,c)
-    if(!saved||ref.unitId===unit.id||ref.transcriptId!==sourceEdge.full?.id||[saved.fullAnnotation,saved.confirmationAnnotation].some(a=>a.quality.context!=='adequate')||!Matcher.anchors(rule,sourceEdge.full).some(h=>h.first>=saved.fullAnnotation.firstWord&&h.last<=saved.fullAnnotation.lastWord))continue
+    const sourceUnit=units.get(ref.unitId),sourceEdge=edges.get(ref.unitId+':'+edge.kind),saved=sourceUnit&&sourceEdge&&referenceProof(sourceEdge,sourceUnit,c)
+    if(!saved||ref.unitId===unit.id||ref.transcriptId!==sourceEdge.full?.id||[saved.fullAnnotation,...(saved.confirmationAnnotation?[saved.confirmationAnnotation]:[])].some(a=>a.quality.context!=='adequate')||!Matcher.anchors(rule,sourceEdge.full).some(h=>h.first>=saved.fullAnnotation.firstWord&&h.last<=saved.fullAnnotation.lastWord))continue
     const sourceWindow=window(sourceEdge,sourceUnit,c);if(!sourceWindow)continue
     let label;try{label=Known.match({albumId:rule.albumId,assetRevision:c.source.assetRevision,unitId:sourceUnit.id,kind:edge.kind,transcript:sourceEdge.full,annotation:saved.fullAnnotation,window:sourceWindow},{albumId:rule.albumId,assetRevision:c.source.assetRevision,unitId:unit.id,kind:edge.kind,transcript:edge.full,window:targetWindow},{unitId:unit.id,kind:opposite.kind,window:oppositeWindow})}catch{continue}
     if(!label||edge.kind==='intro'&&label.firstWord>0||edge.kind==='outro'&&label.lastWord!==edge.full.words.length-1)continue
@@ -79,4 +87,4 @@ function anchoredTemplate(rule,edge,unit,c,edges,units){
   }
   return null
 }
-module.exports = {review, proof, window, match, hydrate}
+module.exports = {review, proof, referenceProof, window, match, hydrate}

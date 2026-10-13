@@ -91,7 +91,7 @@ class LibraryItemController {
   async putChapterBoundaries(req,res){
     if(!req.user.canUpdate)return res.sendStatus(403)
     if(req.libraryItem.mediaType!=='book')return res.sendStatus(400)
-    try{res.json(await require('../boundaries/ChapterReview').put(require('../boundaries/BoundaryManager').getBoundaryManager(),req.libraryItem,req.body))}
+    try{res.json(await require('../boundaries/ChapterReview').put(require('../boundaries/BoundaryManager').getBoundaryManager(),req.libraryItem,req.body,req.user))}
     catch(error){res.status(error.status||400).json({error:error.status===409?'Chapter changed; reload':'Invalid chapter boundaries'})}
   }
   async albumBoundaryRules(req,res){

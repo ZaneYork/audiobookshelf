@@ -125,7 +125,7 @@ class ModelConnection {
     }
     if (response.choices?.[0]?.finish_reason === 'length') throw Error('Configured LLM output truncated')
     if (typeof content !== 'string' || Buffer.byteLength(content) > Math.min(8 * 1024 * 1024, payload.max_tokens * 16 + 65536)) throw Error('Invalid LLM content')
-    try { return JSON.parse(content) } catch {
+    try { return require('./ModelJSON').parse(content) } catch {
       const error = Error('Invalid JSON model response'); error.code = 'invalid-json-response'
       // Internal adapters may request one format-only repair. Keep the content
       // out of serialized errors and logs; it contains task data, never keys.

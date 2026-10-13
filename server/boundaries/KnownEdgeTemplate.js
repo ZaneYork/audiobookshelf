@@ -14,7 +14,7 @@ function referenceCandidate(reference) {
 function match(reference,target,opposite) {
   if(!reference||!target||!opposite||reference.albumId!==target.albumId||reference.assetRevision!==target.assetRevision||reference.unitId===target.unitId||reference.kind!==target.kind||opposite.unitId!==target.unitId||opposite.kind===target.kind)return null
   const kind=target.kind,candidate=referenceCandidate(reference),t=target.transcript
-  if(!candidate||!t?.realInference||!t.alignmentValid||!Array.isArray(t.words)||!t.words.length)return null
+  if(!candidate||!t?.realInference||!require('./AlignmentEvidence').inspectable(t)||!Array.isArray(t.words)||!t.words.length)return null
   let end=0;for(const w of t.words){if(typeof w.text!=='string'||!Number.isFinite(w.start)||!Number.isFinite(w.end)||w.start<end-1e-6||w.end<=w.start||w.end>t.duration)return null;end=w.end}
   const a=Math.ceil((candidate.start-reference.window.range[0])/Robust.STEP),b=Math.floor((candidate.end-reference.window.range[0])/Robust.STEP),features=reference.window.features.slice(a,b)
   if(b-a<20||a<0||b>reference.window.features.length||!Robust.diversity(features))return null
@@ -26,6 +26,7 @@ function match(reference,target,opposite) {
     for(let last=first;last<t.words.length;last++){
       proposed+=canonical(t.words[last].text);if(proposed.length>text.length*1.15)break
       if(proposed.length<text.length*.85||kind==='intro'&&last===t.words.length-1||kind==='outro'&&last!==t.words.length-1)continue
+      if(!require('./AlignmentEvidence').boundary(t,first,last,kind))continue
       const similarity=textSimilarity(text,proposed);if(similarity<.9)continue
       const start=t.start+t.words[first].start,finish=t.start+t.words[last].end,center=Math.ceil((start-target.window.range[0])/Robust.STEP)
       if(Edge.preservationIssue(t,{firstWord:first,lastWord:last},kind))continue

@@ -38,6 +38,12 @@ function selectedScopeLimits(unitIds, unit) {
   // chapters' two models and independent confirmation inputs to finish.
   return {representatives:Math.max(REPRESENTATIVE_LIMIT,count),unique:Math.max(BOOK_ASR_UNIQUE_LIMIT,count*UNIT_HARD_LIMIT),work:Math.max(BOOK_ASR_WORK_LIMIT,count*UNIT_HARD_LIMIT*4)}
 }
+function workflowLimits(unitIds, unit) {
+  const limits = selectedScopeLimits(unitIds, unit)
+  // Full-book evaluation is not representative-template sampling. Reserve room
+  // for both models, two crops, expanded windows and independent alignment.
+  return limits && {...limits, work: Math.max(limits.work, new Set(unitIds).size * UNIT_HARD_LIMIT * 12)}
+}
 function reserve(ledger, unit, side, range, asr = false, limits = null) {
   const [start, end] = range,
     edge = plan(unit, side, EDGE_HARD_LIMIT, 'no-pattern')
@@ -58,4 +64,4 @@ function representative(ledger, unit, limits = null) {
   if (ids.length > (limits?.representatives || REPRESENTATIVE_LIMIT)) throw Error('Book representative ASR limit exhausted')
   return { ...ledger, representativeIds: ids }
 }
-module.exports = { plan, reserve, representative, selectedScopeLimits, merge, seconds, uncovered, DEFAULT_WINDOW, EDGE_HARD_LIMIT, UNIT_HARD_LIMIT, BOOK_ASR_UNIQUE_LIMIT, BOOK_ASR_WORK_LIMIT, REPRESENTATIVE_LIMIT }
+module.exports = { plan, reserve, representative, selectedScopeLimits, workflowLimits, merge, seconds, uncovered, DEFAULT_WINDOW, EDGE_HARD_LIMIT, UNIT_HARD_LIMIT, BOOK_ASR_UNIQUE_LIMIT, BOOK_ASR_WORK_LIMIT, REPRESENTATIVE_LIMIT }

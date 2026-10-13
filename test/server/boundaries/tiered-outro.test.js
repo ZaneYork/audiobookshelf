@@ -110,7 +110,7 @@ describe('Corrected-model cached tail reuse', () => {
   it('indexes genuine cached 55/50 inputs and chooses distinct covering confirmation without reinference',async()=>{
     const {tiered,unit,cache}=fixture(),{hash}=require('../../../server/boundaries/contract')
     for(const range of [[45,100],[50,100]]){
-      const info=await tiered.cacheIdentity(unit,'asset','paraformer-zh'),id='tiered-asr-'+hash(['asset',info.proofs,unit.id,range,info.modelId])
+      const info=await tiered.cacheIdentity(unit,'asset','paraformer-zh'),id='tiered-asr-'+hash(['asset',info.proofs,unit.id,range,info.modelId,info.pcmIdentity])
       cache.set(id,{id,modelId:info.modelId,unitId:unit.id,start:range[0],end:range[1],duration:range[1]-range[0],realInference:true,alignmentValid:true})
       await tiered.transcript({},unit,range,'asset','paraformer-zh')
     }

@@ -1363,5 +1363,12 @@
   "BoundaryEdge_unresolved": "未决，可续识别",
   "BoundaryEdge_conflict": "证据冲突",
   "BoundaryEdge_manual-locked": "人工已锁定",
-  "BoundaryEdge_boundary-review": "词句已匹配，边界待核"
+  "BoundaryEdge_boundary-review": "词句已匹配，边界待核",
+  "BoundaryOnlyUnresolved": "仅看待处理章节",
+  "BoundaryPartialHelp": "部分首尾仍缺少证据。可续跑并复用已完成的工作，或只处理尚未确认的章节。",
+  "BoundaryIndependentReviewHelp": "片头、片尾分别确认。修改片头不会把空白片尾确认为“没有”。确认过的样本可帮助识别相似章节。",
+  "BoundaryReviewPreserve": "保持当前判断",
+  "BoundaryReviewPresent": "确认这些跳过区间",
+  "BoundaryReviewNone": "已确认：没有可跳过片段",
+  "BoundaryReviewUnreviewed": "尚未确认：继续自动识别"
 }

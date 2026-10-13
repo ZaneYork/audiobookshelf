@@ -1,0 +1,10 @@
+const assert=require('node:assert/strict'),{evaluate}=require('../../../server/boundaries/RecognitionEvaluation')
+const row={bookId:'book',unitId:'chapter',kind:'intro',assetRevision:'immutable-source',status:'present',range:{start:0,end:12}}
+const predictions=()=>({version:1,frozenAt:'2026-10-12T00:00:00Z',rows:[structuredClone(row),{...row,kind:'outro',status:'unresolved',range:undefined}]})
+const gold=()=>({version:1,trainingUnits:[],examples:[{...row,range:undefined,split:'holdout',provenance:'human-audio-review',label:{status:'present',start:0,end:10},protectedIntervals:[{start:10,end:20}],audit:{reviewerId:'reviewer',reviewedAt:'2026-10-12T01:00:00Z',secondsSpent:24}}]})
+describe('Independent recognition outcome evaluation',()=>{
+ it('keeps automatic coverage separate from unknown accuracy',()=>{const r=evaluate(predictions());assert.equal(r.automaticCoverage,.5);assert.equal(r.accuracy,null);assert.equal(r.requiresReview,1)})
+ it('reports body cuts and boundary error even when classification is correct',()=>{const r=evaluate(predictions(),gold());assert.equal(r.accuracy,1);assert.equal(r.holdout.protectedBodyCuts,1);assert.equal(r.holdout.protectedBodySeconds,2);assert.equal(r.holdout.boundaryErrorSeconds.max,2);assert.equal(r.holdout.reviewTime.totalSeconds,24)})
+ it('rejects machine gold, train/test leakage, changed source, duplicate and preexisting reviews',()=>{for(const change of [g=>g.examples[0].provenance='model',g=>g.trainingUnits=[{bookId:'book',unitId:'chapter'}],g=>g.examples[0].assetRevision='changed',g=>g.examples.push(g.examples[0]),g=>g.examples[0].audit.reviewedAt='2026-10-11T00:00:00Z']){const g=gold();change(g);assert.throws(()=>evaluate(predictions(),g),/Gold must/)}})
+ it('counts incorrect skip and absence decisions without treating unresolved as correct',()=>{const p=predictions(),g=gold();g.examples[0].label={status:'none'};assert.equal(evaluate(p,g).holdout.falseSkip,1);p.rows[0].status='none';g.examples[0].label={status:'present',start:0,end:10};assert.equal(evaluate(p,g).holdout.missedSkip,1)})
+})

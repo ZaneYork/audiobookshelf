@@ -1363,5 +1363,12 @@
   "BoundaryEdge_unresolved": "Unresolved; resumable",
   "BoundaryEdge_conflict": "Evidence conflict",
   "BoundaryEdge_manual-locked": "Manual edit protected",
-  "BoundaryEdge_boundary-review": "Text matched; boundary needs review"
+  "BoundaryEdge_boundary-review": "Text matched; boundary needs review",
+  "BoundaryOnlyUnresolved": "Needs review only",
+  "BoundaryPartialHelp": "Some edges still need evidence. Resume recognition to reuse saved work, or review only the unresolved chapters.",
+  "BoundaryIndependentReviewHelp": "Confirm each edge separately. Editing the intro does not confirm an empty outro. Confirmed samples can help recognize similar chapters.",
+  "BoundaryReviewPreserve": "Keep current decision",
+  "BoundaryReviewPresent": "Confirm these intervals",
+  "BoundaryReviewNone": "Confirmed: no skippable segment",
+  "BoundaryReviewUnreviewed": "Not reviewed: allow automatic recognition"
 }

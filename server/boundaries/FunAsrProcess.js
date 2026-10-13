@@ -83,12 +83,13 @@ class FunAsrProcess {
     return (await this.request(stage, { op: 'identity' })).modelId
   }
   async transcribe(stage, pcm, duration, directory) {
-    if (!Number.isFinite(duration) || duration <= 0 || duration > 180 || pcm.length > duration * 16000 + 64000) throw Error('Local ASR clip bound')
+    const sampleRate = pcm.sampleRate || pcm.sourceClock?.sampleRate || 8000
+    if (![8000,16000].includes(sampleRate) || !Number.isFinite(duration) || duration <= 0 || duration > 180 || pcm.length > duration * sampleRate * 2 + 64000) throw Error('Local ASR clip bound')
     const temporary = await fs.mkdtemp(Path.join(directory, 'tiered-asr-'))
     try {
       const raw = Path.join(temporary, 'clip.pcm'), wav = Path.join(temporary, 'clip.wav')
       await fs.writeFile(raw, pcm)
-      await run(this.options.ffmpeg || process.env.FFMPEG_PATH || 'ffmpeg', ['-v', 'error', '-nostdin', '-f', 's16le', '-ar', '8000', '-ac', '1', '-i', raw, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav], this.owner)
+      await run(this.options.ffmpeg || process.env.FFMPEG_PATH || 'ffmpeg', ['-v', 'error', '-nostdin', '-f', 's16le', '-ar', String(sampleRate), '-ac', '1', '-i', raw, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav], this.owner)
       this.inferenceCalls++
       const result = await this.request(stage, { path: wav })
       if (!result.realInference || !Number.isFinite(result.duration) || !result.modelId?.startsWith(stage + '-')) throw Error('Untrusted ASR result')

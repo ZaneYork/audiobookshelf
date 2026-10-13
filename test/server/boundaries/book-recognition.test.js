@@ -34,6 +34,11 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   const before=calls.length;await run();assert.equal(calls.length,before,'resolved cache must not repeat model work')
   const manifest=await Review.snapshot(manager,item,await manager.read(manager.key(item.id)));assert.equal(manifest.logicalChapters[0].edgeStates.outro.status,'none')
  })
+ it('does not discard a valid annotation when the same answer also proposes an unsafe rule',async()=>{
+  adapter.decide=async input=>{const result=answer(input,input.target.kind==='outro'?'body':'intro');result.actions.unshift({type:'upsert-rule',rule:{invalid:true}});return result}
+  await manager.bookRecognition.start(item,user,{unitIds:[model.units[0].id]});await manager.bookRecognition.wait(item)
+  const state=await manager.bookRecognition.status(item);assert.equal(state.counts.present,1);assert.equal(state.counts.none,1)
+ })
  it('runs selected real chapter scope through the same pipeline and never transcribes or judges outside it',async()=>{
   const selected=model.units[0].id;adapter.decide=async input=>{calls.push(input);return input.target.kind==='outro'?answer(input,'body'):answer(input,'intro')}
   await manager.bookRecognition.start(item,user,{unitIds:[selected]});await manager.bookRecognition.wait(item);const state=await manager.bookRecognition.status(item,source,model)
@@ -67,7 +72,7 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   const result=await run();assert.equal(result.state,'partial');assert.equal(result.counts.none,0);assert.equal(result.completed,0);assert.ok(result.rows.every(r=>r.status==='unresolved'));assert.ok(result.rows.some(r=>r.reason==='missing-aligned-independent-evidence'))
  })
  it('connects the one-click controller through the production model adapter, rule learning and full rescans with a local model fixture',async()=>{
-  const modelInputs=[];manager.intelligence.context=async()=>({identity:{fixture:'local-only'},completeJSON:async request=>{const input=JSON.parse(request.messages[1].content);modelInputs.push(input);if(input.target.kind==='outro')return answer(input,'body');if(input.target.key==='2-intro'){const result=answer(input,'intro');result.actions[0].full.lastWord=alternate.length-1;result.actions[0].confirmation.lastWord=alternate.length-1;return result}return answer(input,'intro')}})
+  const modelInputs=[];manager.intelligence.context=async()=>({identity:{fixture:'local-only'},completeJSON:async request=>{const input=JSON.parse(request.messages[1].content);if(request.taskId==='audiobook-blind-edge-review')return annotation(input,input.kind==='outro'?'body':'intro',input.kind==='outro'?null:0,input.kind==='outro'?null:(input.text.includes(alternate)?alternate.length:opening.length)-1);modelInputs.push(input);if(input.target.kind==='outro')return answer(input,'body');if(input.target.key==='2-intro'){const result=answer(input,'intro');result.actions[0].full.lastWord=alternate.length-1;result.actions[0].confirmation.lastWord=alternate.length-1;return result}return answer(input,'intro')}})
   manager.bookRecognition=new BookRecognitionWorkflow(manager,{adapter:new BookRecognitionAdapter(manager)})
   const module=require('../../../server/boundaries/BoundaryManager'),original=module.getBoundaryManager,controller=require('../../../server/controllers/LibraryItemController');let accepted
   module.getBoundaryManager=()=>manager
@@ -119,6 +124,27 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   opposite.acousticWindow.features=structuredClone(features);await manager.write('album-rule-corpus-'+hash(item.id),corpus);const c=await manager.albumRules.context(item)
   assert.equal(manager.albumRules.evaluate(state.state.rules,c).rows.find(r=>r.key===target.key).status,'uncovered')
   opposite.acousticWindow.features=vectors(3);sourceEdge.independentReview.assetRevision='old-source';await manager.write('album-rule-corpus-'+hash(item.id),corpus);const stale=await manager.albumRules.context(item);assert.equal(manager.albumRules.evaluate(state.state.rules,stale).rows.find(r=>r.key===target.key).status,'uncovered')
+ })
+ it('reuses a human-corrected reference in another chapter without another label and withdraws the derived hit immediately on unreview',async()=>{
+  const Edge=require('../../../server/boundaries/SemanticEdgeAnnotation'),text=opening+'欢迎点击订阅收听精彩内容',sourceEdge=corpus.edges.find(e=>e.key==='0-intro'),target=corpus.edges.find(e=>e.key==='1-intro'),opposite=corpus.edges.find(e=>e.key==='1-outro')
+  for(const edge of [sourceEdge,target]){edge.full.words=[...word(text,1),...word('故事正文继续完整保留',6)];if(edge.confirmation)edge.confirmation.words=structuredClone(edge.full.words)}
+  target.confirmation=null
+  function vectors(seed){let n=seed;return Array.from({length:600},()=>{const v=Array.from({length:40},()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return n/4294967296-.5}),norm=Math.hypot(...v);return v.map(x=>x/norm)})}
+  const features=vectors(1),other=vectors(2);other.splice(10,text.length,...features.slice(10,10+text.length))
+  for(const [edge,values] of [[sourceEdge,features],[target,other],[opposite,vectors(3)]]){const unit=model.units.find(u=>u.id===edge.unitId);edge.acousticWindow={assetRevision:'source',geometryRevision:model.geometryRevision,unitVersion:unit.version,fullTranscriptId:edge.full.id,sourceProofs:['a'.repeat(64)],range:[edge.full.start,edge.full.end],step:.1,features:values}}
+  corpus.references=[];await manager.write('album-rule-corpus-'+hash(item.id),corpus)
+  const initial=await Review.snapshot(manager,item,await manager.read(manager.key(item.id))),chapter=initial.logicalChapters[0]
+  await Review.put(manager,item,{chapterId:chapter.id,chapterVersion:chapter.version,assetRevision:'source',expectedChapterRevision:chapter.chapterRevision,intro:[{start:1,end:1+text.length*.1}],outro:[],edgeReviews:{intro:'present',outro:'preserve'}},user)
+  let transcribes=0;adapter.transcribe=async()=>{transcribes++;return null}
+  const result=await run(),state=await manager.albumRules.context(item),hit=state.state.hits.find(h=>h.unitId===model.units[1].id)
+  assert.equal(result.rows.find(r=>r.key===target.key).status,'present');assert.ok(hit.evidence.acousticVerified);assert.equal(hit.evidence.independentConfirmed,false);assert.equal(hit.evidence.confirmationTranscriptId,null);assert.equal(hit.evidence.templateEvidence.lastWord,text.length-1);assert.equal(calls.filter(input=>input.target.key===target.key).length,0);assert.equal(transcribes,0)
+  const revision=state.state.revision;calls=[];await run();assert.equal((await manager.albumRules.context(item)).state.revision,revision);assert.equal(calls.filter(input=>input.target.key===target.key).length,0)
+  let snapshot=await Review.snapshot(manager,item,await manager.read(manager.key(item.id))),ch=snapshot.logicalChapters[0]
+  assert.equal(snapshot.segments.find(s=>s.chapterId===ch.id).evidence.approval,'manual-chapter-edit')
+  assert.ok(snapshot.segments.some(s=>s.unitId===model.units[1].id))
+  await Review.put(manager,item,{chapterId:ch.id,chapterVersion:ch.version,assetRevision:'source',expectedChapterRevision:ch.chapterRevision,intro:[],outro:[],edgeReviews:{intro:'unreviewed',outro:'preserve'}},user)
+  snapshot=await Review.snapshot(manager,item,await manager.read(manager.key(item.id)))
+  assert.equal(snapshot.segments.some(s=>s.unitId===model.units[1].id),false)
  })
  it('coalesces concurrent book starts and rejects a stale in-flight model response after a manual edit',async()=>{
   let release,ready;const gate=new Promise(r=>release=r),entered=new Promise(r=>ready=r)

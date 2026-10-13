@@ -24,7 +24,7 @@ class TieredOutro {
     const proofs = []
     for (const part of unit.parts) proofs.push([part.fileId, (await this.automatic.manager.sourceIdentity.inspect(part.track)).signature])
     const modelId = await this.provider.identity(stage)
-    return { proofs, modelId, windowsKey: 'tiered-asr-windows-' + hash([assetRevision, proofs, unit.id, modelId]) }
+    return { proofs, modelId, pcmIdentity:'source-mono16k-v1', windowsKey: 'tiered-asr-windows-' + hash([assetRevision, proofs, unit.id, modelId, 'source-mono16k-v1']) }
   }
   async rememberWindow(info, id, range, transcript) {
     if (!transcript.realInference || (!transcript.alignmentValid && !this.aligner.configured)) return
@@ -37,7 +37,7 @@ class TieredOutro {
     const manager = this.automatic.manager, info = await this.cacheIdentity(unit, assetRevision, stage)
     const entries = ((await manager.read(info.windowsKey)) || []).filter(row => Array.isArray(row.range) && row.range.length === 2 && row.range.every(Number.isFinite) && row.range[0] >= outer[0] && row.range[1] === outer[1] && row.range[1] > row.range[0] && row.range[1]-row.range[0] <= Budget.DEFAULT_WINDOW && (mustCover ? row.range[0] > outer[0] && row.range[0] <= mustCover[0] : row.range[1]-row.range[0] >= Math.min(20,outer[1]-outer[0]))).sort((a,b) => a.range[0]-b.range[0])
     for (const row of entries) {
-      const key = 'tiered-asr-' + hash([assetRevision, info.proofs, unit.id, row.range, info.modelId])
+      const key = 'tiered-asr-' + hash([assetRevision, info.proofs, unit.id, row.range, info.modelId, info.pcmIdentity])
       if (row.id !== key) continue
       const stored = await manager.read(key)
       if (stored?.id !== key || stored.modelId !== info.modelId || stored.unitId !== unit.id || stored.start !== row.range[0]) continue
@@ -68,21 +68,21 @@ class TieredOutro {
     const manager = this.automatic.manager, info = await this.cacheIdentity(unit, assetRevision, stage), { proofs, modelId } = info
     // An overlapping confirmation is a new model input and consumes work.
     // Unique source seconds still deduplicate in the original book ledger.
-    const key = 'tiered-asr-' + hash([assetRevision, proofs, unit.id, range, modelId])
+    const key = 'tiered-asr-' + hash([assetRevision, proofs, unit.id, range, modelId, info.pcmIdentity])
     const cached = await manager.read(key)
     if (cached) { if (cached.id !== key || cached.modelId !== modelId || cached.unitId !== unit.id || cached.start !== range[0] || cached.end !== range[1] && !cached.sourceClock) throw Error('Untrusted ASR cache identity'); const bounded=await this.normalizeCached(unit,range,cached);await this.rememberWindow(info, key, range, bounded); return bounded }
     await this.automatic.charge(item, unit, kind, range, true)
-    const pcm = await this.automatic.pcm(unit, range)
+    const pcm = await (this.automatic.asrPcm ? this.automatic.asrPcm(unit, range) : this.automatic.pcm(unit, range))
     const result = await this.provider.transcribe(stage, pcm, range[1] - range[0], manager.directory)
     if (result.modelId !== modelId) throw Error('Local ASR identity changed')
-    const value = { ...result, id: key, unitId: unit.id, kind, start: range[0], end: result.sourceClock && result.sourceDurationMatches ? result.sourceClock.end : range[1], requestedRange: [...range], purpose }
+    const value = { ...result, id: key, unitId: unit.id, kind, start: range[0], end: result.sourceClock && result.sourceDurationMatches ? result.sourceClock.end : range[1], requestedRange: [...range], purpose, pcmIdentity:info.pcmIdentity }
     await manager.write(key, value)
     const bounded=require('./BoundedCifAlignment').recover(value)
     await this.rememberWindow(info, key, range, bounded)
     return bounded
   }
   async align(item, unit, transcript, assetRevision, stage) {
-    if (stage !== 'paraformer-zh' || !this.aligner.configured) return transcript
+    if (stage !== 'paraformer-zh' || !this.aligner.configured || transcript.alignmentValid && transcript.alignmentComplete) return transcript
     try { return await this.aligner.align(item, unit, transcript, assetRevision) }
     catch (error) { return { ...transcript, alignmentRecovery: { available: false, engineVersion:require('./CtcAlignment').VERSION, reason: /budget|limit/i.test(error.message || '') ? 'alignment-budget-exhausted' : 'alignment-unavailable' } } }
   }
@@ -175,7 +175,7 @@ class TieredOutro {
       const sourceUnit=model.units.find(u=>u.id!==unit.id&&segment.start>=u.start&&segment.end<=u.end)
       if(!sourceUnit)continue
       for(const stage of STAGES){
-        const range=Budget.plan(sourceUnit,kind),info=await this.cacheIdentity(sourceUnit,assetRevision,stage),id='tiered-asr-'+hash([assetRevision,info.proofs,sourceUnit.id,range,info.modelId]),t=require('./BoundedCifAlignment').recover(await manager.read(id))
+        const range=Budget.plan(sourceUnit,kind),info=await this.cacheIdentity(sourceUnit,assetRevision,stage),id='tiered-asr-'+hash([assetRevision,info.proofs,sourceUnit.id,range,info.modelId,info.pcmIdentity]),t=require('./BoundedCifAlignment').recover(await manager.read(id))
         if(!t?.realInference||!t.alignmentValid||!t.words?.length)continue
         const first=t.words.findIndex(w=>Math.abs(t.start+w.start-segment.start)<=.18),last=t.words.findIndex(w=>Math.abs(t.start+w.end-segment.end)<=.18)
         if(first<0||last<first)continue
@@ -190,7 +190,7 @@ class TieredOutro {
       const sourceUnit=model.units.find(u=>u.id===summary.unitId),t=require('./BoundedCifAlignment').recover(await manager.read(summary.id))
       if(!sourceUnit||!t?.realInference||!t.alignmentValid)continue
       const proofs=[];for(const part of sourceUnit.parts)proofs.push([part.fileId,(await manager.sourceIdentity.inspect(part.track)).signature])
-      if(t.id!=='tiered-asr-'+hash([assetRevision,proofs,sourceUnit.id,[t.start,t.end],t.modelId]))continue
+      if(![[],['source-mono16k-v1']].some(suffix=>t.id==='tiered-asr-'+hash([assetRevision,proofs,sourceUnit.id,t.requestedRange||[t.start,t.end],t.modelId,...suffix])))continue
       const referenceRaw=summary.supportingTranscriptId?{...t,supportingTranscript:await manager.read(summary.supportingTranscriptId)}:t
       const reference={albumId:item.id,assetRevision,unitId:sourceUnit.id,kind,transcript:referenceRaw,annotation:summary.annotation,window:await this.automatic.window(item,sourceUnit,kind,assetRevision)},target={albumId:item.id,assetRevision,unitId:unit.id,kind,transcript:raw,window}
       const label=Known.match(reference,target,{unitId:unit.id,kind:kind==='intro'?'outro':'intro',window:opposite})
@@ -224,7 +224,7 @@ class TieredOutro {
       for(const stage of STAGES){let range=Budget.plan(unit,kind)
         // Keep the full default context. A cached shortened confirmation must
         // not silently replace the primary input and hide an earlier sign-off.
-        const info=await this.cacheIdentity(unit,assetRevision,stage),exact=await this.automatic.manager.read('tiered-asr-'+hash([assetRevision,info.proofs,unit.id,range,info.modelId]))
+        const info=await this.cacheIdentity(unit,assetRevision,stage),exact=await this.automatic.manager.read('tiered-asr-'+hash([assetRevision,info.proofs,unit.id,range,info.modelId,info.pcmIdentity]))
         if(!exact){const cached=await this.cachedWindow(unit,assetRevision,stage,range);if(cached)range=cached.range}
         const raw=await this.transcript(item,unit,range,assetRevision,stage,kind+'-default-window',kind)
         if(stage===STAGES[0])small=raw;else large=raw

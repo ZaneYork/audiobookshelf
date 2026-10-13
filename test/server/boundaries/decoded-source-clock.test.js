@@ -5,6 +5,9 @@ const proof = () => ({signature:'immutable-source',probe:{streams:[{sample_rate:
 const clock = () => Clock.coverage([140,200],479200,[part()],proof())
 const raw = () => ({id:'unchanged-asr',start:140,end:200,duration:59.9,realInference:true,provider:'sensevoice-small-local',alignmentValid:false,alignmentReason:'decoded-source-duration-mismatch',alignmentComplete:true,originalAlignmentWords:['正文','收尾'],raw:{timestamp:[[100,200],[59000,59100]]},words:[{text:'正文',start:.1,end:.2},{text:'收尾',start:59,end:59.1}]})
 describe('Decoded source sample clock',()=>{
+  it('keeps exact native 16k sample counts separate from legacy 8k caches',()=>{
+    const c=Clock.coverage([0,60],960000,[part()],null,16000);assert.equal(c.sampleRate,16000);assert.equal(c.status,'complete');assert.ok(Clock.verified(c,60));assert.equal(Clock.verified({...c,sampleRate:8000},60),false)
+  })
   it('maps a nonzero format origin and proves EOF using the last decoded frame',()=>{
     const value=clock();assert.equal(value.status,'verified-source-eof');assert.equal(value.end,199.9);assert.equal(value.sourceTimeOrigin,.023);assert.equal(value.samplesAdded,0);assert.equal(value.timestampsShifted,false)
   })

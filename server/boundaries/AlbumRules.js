@@ -12,9 +12,10 @@ class AlbumRules {
     const model=Review.chapters(item),source=await this.manager.sourceEnvelope(item.getTrackList(null),0,true)
     const state=await this.manager.read(this.key(item))
     const current=state?.assetRevision===source.assetRevision && state.geometryRevision===model.geometryRevision && state.engineVersion===Matcher.VERSION?state:{version:1,revision:hash([source.assetRevision,model.geometryRevision,Matcher.VERSION]),rules:[],hits:[],history:[],assetRevision:source.assetRevision,geometryRevision:model.geometryRevision,engineVersion:Matcher.VERSION}
-    const corpus=await this.corpus(item,model,source)
     const manual=await this.manager.read(this.manager.key(item.id))
-    return require('./AlbumEvidenceReuse').hydrate({model,source,state:current,corpus,manual,markerRevision:hash([manual?.manifestRevision||'',manual?.chapterEdits||{}]),corpusRevision:hash(corpus)},this.manager)
+    const corpus=require('./ManualLearning').reconcile(await this.corpus(item,model,source),manual,item,model,source)
+    const liveState={...current,rules:current.rules.map(rule=>({...rule,references:rule.references.filter(ref=>ref.evidence?.approval!=='human-edge-review'||corpus.references.some(r=>r.id===ref.id))}))}
+    return require('./AlbumEvidenceReuse').hydrate({model,source,state:liveState,corpus,manual,markerRevision:require('./ManualEdges').revision(manual),corpusRevision:hash(corpus)},this.manager)
   }
   async corpus(item,model,source){
     const imported=await this.manager.read('album-rule-corpus-'+hash(item.id))
@@ -132,9 +133,9 @@ class AlbumRules {
       const unique=new Set(candidates.map(r=>`${r.start.toFixed(2)}:${r.end.toFixed(2)}`))
       let status=unique.size>1?'conflict':candidates.length?'matched':'uncovered'
       const result=candidates.sort((a,b)=>b.score-a.score)[0]
-      const explicit=c.manual?.chapterEdits?.[unit.chapterId]===unit.version
+      const explicit=require('./ManualEdges').locked(c.manual,unit,edge.kind)
       const prior=(manualByUnit.get(unit.id+':'+edge.kind)||[]).filter(s=>s.reviewStatus==='approved')
-      if(explicit && result && !prior.some(s=>Math.abs(s.start-result.start)<.002 && Math.abs(s.end-result.end)<.002))status='manual-protected'
+      if(explicit && (result || attempts.some(a=>a.reason==='same-album-body-or-opposite-edge-negative-hit')) && !prior.some(s=>result && Math.abs(s.start-result.start)<.002 && Math.abs(s.end-result.end)<.002))status='manual-protected'
       if(status==='matched')hits.push({...result,id:'album-hit-'+hash([c.source.assetRevision,unit.id,result.ruleId,result.ruleVersion,result.start,result.end]),chapterId:unit.chapterId,chapterVersion:unit.version,reviewStatus:'approved',evidence:{...result,anchor:result.anchor,approval:'album-rule-preview-apply'}})
       rows.push({key:edge.key,chapterId:unit.chapterId,title:unit.title,unitId:unit.id,kind:edge.kind,status,ruleAttempts:attempts.map(r=>({ruleId:r.ruleId,version:r.ruleVersion,mode:r.mode,ok:r.ok,textMatched:r.textMatched??null,candidateBlockReasons:r.candidateBlockReasons||[],reason:r.reason||null})),reason:status==='uncovered'?'No safe independent rule hit; semantic review may be needed':status==='manual-protected'?'Explicit chapter edit is protected':status==='conflict'?'Rules disagree':undefined,match:result?{ruleId:result.ruleId,ruleVersion:result.ruleVersion,score:result.score,anchor:result.anchor,range:{start:result.start,end:result.end},extensionReasons:result.extensionReasons}:null,previous:prior.map(s=>({start:s.start,end:s.end}))})
     }
@@ -177,21 +178,23 @@ class AlbumRules {
     const model=Review.chapters(item),state=await this.manager.read(this.key(item))
     let base=manifest.segments.filter(s=>s.evidence?.route!=='album-rule-v1')
     if(state?.assetRevision!==manifest.assetRevision || state.geometryRevision!==model.geometryRevision || state.engineVersion!==Matcher.VERSION)return {...manifest,segments:base,manifestRevision:base.length===manifest.segments.length?manifest.manifestRevision:hash([manifest.assetRevision,manifest.enabled,base])}
-    const manual=await this.manager.read(this.manager.key(item.id)),workflow=await this.manager.read('book-rule-workflow-'+hash(item.id)),corpus=await this.manager.read('album-rule-corpus-'+hash(item.id))
+    const manual=await this.manager.read(this.manager.key(item.id)),workflow=await this.manager.read('book-rule-workflow-'+hash(item.id)),rawCorpus=await this.manager.read('album-rule-corpus-'+hash(item.id))
+    const corpus=rawCorpus?require('./ManualLearning').reconcile(rawCorpus,manual,item,model,manifest):null
+    const withdrawnRules=new Set(state.rules.filter(r=>r.references.some(ref=>ref.evidence?.approval==='human-edge-review'&&!corpus?.references.some(live=>live.id===ref.id))).map(r=>r.id))
     // Imported automatic samples are not manual decisions. Once the current
     // workflow revalidates their edges, remove that old layer before overlaying
     // safe current hits, including explicitly absent and unresolved edges.
-    if(workflow?.assetRevision===manifest.assetRevision&&workflow.geometryRevision===model.geometryRevision&&workflow.ruleRevision===state.revision&&workflow.corpusRevision===hash(corpus)&&workflow.markerRevision===hash([manual?.manifestRevision||'',manual?.chapterEdits||{}])){
+    if(workflow?.assetRevision===manifest.assetRevision&&workflow.geometryRevision===model.geometryRevision&&workflow.ruleRevision===state.revision&&workflow.corpusRevision===hash(corpus)&&workflow.markerRevision===require('./ManualEdges').revision(manual)){
       const reviewed=new Set(workflow.rows.map(r=>r.unitId+':'+r.kind))
-      base=base.filter(s=>{if(s.evidence?.cacheImport!=='stage31-verified-source-coordinates'||s.evidence?.approval!=='automatic-book-policy')return true;const u=Review.ownerOf(model.units,s.start);return !u||manual?.chapterEdits?.[u.chapterId]===u.version||!reviewed.has(u.id+':'+s.kind)})
+      base=base.filter(s=>{if(s.evidence?.cacheImport!=='stage31-verified-source-coordinates'||s.evidence?.approval!=='automatic-book-policy')return true;const u=Review.ownerOf(model.units,s.start);return !u||require('./ManualEdges').locked(manual,u,s.kind)||!reviewed.has(u.id+':'+s.kind)})
     }
     const units=new Map(model.units.map(u=>[u.id,u])),ruleVersions=new Set(state.rules.map(r=>r.id+':'+r.version)),groups=new Map(model.units.map(u=>[u.id,[]])),removed=new Set(),added=[]
     for(const segment of base){let lo=0,hi=model.units.length;while(lo<hi){const mid=(lo+hi)>>1;if(model.units[mid].end<=segment.start)lo=mid+1;else hi=mid}for(let i=lo;i<model.units.length&&model.units[i].start<segment.end;i++)groups.get(model.units[i].id).push(segment)}
     for(const hit of state.hits||[]){
       const unit=units.get(hit.unitId)
-      if(!unit || !ruleVersions.has(hit.ruleId+':'+hit.ruleVersion) || hit.start<unit.start || hit.end>unit.end || hit.unitVersion!==unit.version)continue
+      if(!unit || withdrawnRules.has(hit.ruleId) || !ruleVersions.has(hit.ruleId+':'+hit.ruleVersion) || hit.start<unit.start || hit.end>unit.end || hit.unitVersion!==unit.version)continue
       const group=groups.get(unit.id),overlaps=group.filter(s=>!removed.has(s) && s.start<hit.end && s.end>hit.start)
-      if(manual?.chapterEdits?.[unit.chapterId]===unit.version && !overlaps.some(s=>s.start===hit.start && s.end===hit.end))continue
+      if(require('./ManualEdges').locked(manual,unit,hit.kind))continue
       if(overlaps.some(s=>s.kind!==hit.kind || s.start<unit.start || s.end>unit.end))continue
       for(const old of overlaps)removed.add(old)
       added.push(hit);group.push(hit)

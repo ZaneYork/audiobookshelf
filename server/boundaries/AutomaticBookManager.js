@@ -59,8 +59,8 @@ class AutomaticBookManager {
     if(concurrent?.assetRevision===source.assetRevision && concurrent.state==='running')return concurrent
     const manualUnits=new Set()
     if(manual?.assetRevision===source.assetRevision){
-      for(const unit of model.units)if(manual.chapterEdits?.[unit.chapterId]===unit.version)manualUnits.add(unit.id)
-      for(const segment of manual.segments||[]){const owner=require('./ChapterReview').ownerOf(model.units,segment.start);if(owner && (!segment.chapterId || segment.chapterId===owner.chapterId && segment.chapterVersion===owner.version) && segment.reviewStatus==='approved' && segment.end<=owner.end)manualUnits.add(owner.id)}
+      for(const unit of model.units)if(require('./ManualEdges').chapterLocked(manual,unit))manualUnits.add(unit.id)
+      for(const segment of manual.segments||[]){const owner=require('./ChapterReview').ownerOf(model.units,segment.start);if(owner && !manual.edgeEdits?.[owner.chapterId] && (!segment.chapterId || segment.chapterId===owner.chapterId && segment.chapterVersion===owner.version) && segment.reviewStatus==='approved' && segment.end<=owner.end)manualUnits.add(owner.id)}
     }
     const run={state:'running',assetRevision:source.assetRevision,total:model.units.length,completed:manualUnits.size}
     this.recognitionRuns.set(item.id,run)
@@ -181,24 +181,28 @@ class AutomaticBookManager {
     return { ...empty, state: segments.length ? 'ready' : 'unknown', enabled: segments.length > 0, segments, manifestRevision: hash([source.assetRevision, record.patternRevision, preference.revision, segments]), automatic: { enabled: true, patternRevision: record.patternRevision, evidencePolicy: Robust.VERSION } }
   }
   async charge(item, unit, kind, range, asr = false) {
-    const limits=Budget.selectedScopeLimits(this.manager.bookRecognition?.running.get(item.id)?.unitIds,unit)
+    const operation=this.manager.bookRecognition?.running.get(item.id)
+    const limits=operation?.budgetUnitIds ? Budget.workflowLimits(operation.budgetUnitIds,unit) : Budget.selectedScopeLimits(operation?.unitIds,unit)
     await this.manager.transact('auto-budget-' + hash(item.id), (latest) => {
       let value = latest || {}
       if (asr) value = Budget.representative(value, unit, limits)
       return Budget.reserve(value, unit, kind, range, asr, limits)
     })
   }
-  async pcm(unit, range) {
+  async asrPcm(unit, range) { return this.pcm(unit, range, 16000) }
+  async pcm(unit, range, sampleRate = 8000) {
+    if (![8000,16000].includes(sampleRate)) throw Error('Unsupported PCM rate')
     const parts = sourceParts(unit, ...range),
       args = ['-v', 'error', '-nostdin']
     const signatures = []
     for (const part of parts) signatures.push((await this.manager.sourceIdentity.inspect(part.track)).signature)
     for (const part of parts) args.push('-ss', String(part.fileStart), '-t', String(part.fileEnd - part.fileStart), '-i', part.track.metadata.path)
-    const filters = parts.map((_, index) => `[${index}:a]aresample=8000,aformat=sample_fmts=s16:channel_layouts=mono[a${index}]`).join(';') + ';' + parts.map((_, index) => `[a${index}]`).join('') + `concat=n=${parts.length}:v=0:a=1[out]`
-    args.push('-filter_complex', filters + `;[out]atrim=end_sample=${Math.round((range[1] - range[0]) * 8000)},asetpts=PTS-STARTPTS[bounded]`, '-map', '[bounded]', '-ar', '8000', '-ac', '1', '-f', 's16le', 'pipe:1')
-    const pcm = await run(this.options.ffmpeg || process.env.FFMPEG_PATH || 'ffmpeg', args, this.manager, Math.ceil((range[1] - range[0]) * 16000) + 64000, 60000)
-    pcm.sourceClock = await require('./DecodedSourceClock').inspect(pcm, range, parts, this.manager, this.options)
+    const filters = parts.map((_, index) => `[${index}:a]aresample=${sampleRate},aformat=sample_fmts=s16:channel_layouts=mono[a${index}]`).join(';') + ';' + parts.map((_, index) => `[a${index}]`).join('') + `concat=n=${parts.length}:v=0:a=1[out]`
+    args.push('-filter_complex', filters + `;[out]atrim=end_sample=${Math.round((range[1] - range[0]) * sampleRate)},asetpts=PTS-STARTPTS[bounded]`, '-map', '[bounded]', '-ar', String(sampleRate), '-ac', '1', '-f', 's16le', 'pipe:1')
+    const pcm = await run(this.options.ffmpeg || process.env.FFMPEG_PATH || 'ffmpeg', args, this.manager, Math.ceil((range[1] - range[0]) * sampleRate * 2) + 64000, 60000)
+    pcm.sourceClock = await require('./DecodedSourceClock').inspect(pcm, range, parts, this.manager, {...this.options,sampleRate})
     for (let index = 0; index < parts.length; index++) if (signatures[index] !== (await this.manager.sourceIdentity.inspect(parts[index].track)).signature) pcm.sourceClock.status = 'source-changed-during-decode'
+    pcm.sampleRate = sampleRate
     return pcm
   }
   async window(item, unit, kind, assetRevision) {
