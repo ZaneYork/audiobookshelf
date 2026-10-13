@@ -16,7 +16,9 @@ function evaluate(predictions, dataset = null) {
   if (!dataset) return result
   if (dataset.version !== 1 || !Array.isArray(dataset.examples) || !Array.isArray(dataset.trainingUnits)) throw Error('Version 1 held-out dataset required')
   const training = new Set(dataset.trainingUnits.map(r=>JSON.stringify([r.bookId,r.unitId]))), seen = new Set(), errors = [], reviewSeconds = [], scored = []
-  let decided=0, correct=0, falseSkip=0, missedSkip=0, protectedBodyCuts=0, protectedBodySeconds=0
+  const tolerance=dataset.boundaryToleranceSeconds??.18
+  if(!Number.isFinite(tolerance)||tolerance<0||tolerance>1)throw Error('Invalid evaluation boundary tolerance')
+  let decided=0, correct=0, safelyCorrect=0, falseSkip=0, missedSkip=0, protectedBodyCuts=0, protectedBodySeconds=0
   for (const example of dataset.examples) {
     const k=key(example), p=rows.get(k), label=example.label, audit=example.audit
     if (!p || seen.has(k) || example.assetRevision!==p.assetRevision || example.split!=='holdout' || example.provenance!=='human-audio-review' || !audit?.reviewerId || !Number.isFinite(Date.parse(audit.reviewedAt)) || Date.parse(audit.reviewedAt)<Date.parse(predictions.frozenAt) || training.has(JSON.stringify([example.bookId,example.unitId]))) throw Error('Gold must be an independent human audio review of an untrained, source-matched frozen prediction')
@@ -29,12 +31,13 @@ function evaluate(predictions, dataset = null) {
     if(p.status==='present'&&label.status==='present')errors.push(Math.abs(p.range.start-label.start),Math.abs(p.range.end-label.end))
     const cut=p.status==='present'?example.protectedIntervals.reduce((sum,x)=>sum+overlap(p.range,x),0):0
     if(cut>.001){protectedBodyCuts++;protectedBodySeconds+=cut}
+    if(same&&cut<=.001&&(p.status==='none'||Math.max(Math.abs(p.range.start-label.start),Math.abs(p.range.end-label.end))<=tolerance))safelyCorrect++
     if(Number.isFinite(audit.secondsSpent)&&audit.secondsSpent>=0)reviewSeconds.push(audit.secondsSpent)
     scored.push({bookId:p.bookId,unitId:p.unitId,kind:p.kind,automated,classificationCorrect:automated?same:null,protectedBodyCutSeconds:cut})
   }
   const sorted=errors.sort((a,b)=>a-b)
-  result.accuracy=decided?correct/decided:null
-  result.holdout={examples:seen.size,automaticallyDecided:decided,classificationCorrect:correct,coverage:seen.size?decided/seen.size:null,falseSkip,missedSkip,protectedBodyCuts,protectedBodySeconds,boundaryErrorSeconds:{count:errors.length,mean:mean(errors),p95:errors.length?sorted[Math.ceil(errors.length*.95)-1]:null,max:errors.length?sorted.at(-1):null},reviewTime:{observations:reviewSeconds.length,totalSeconds:reviewSeconds.length?reviewSeconds.reduce((a,b)=>a+b,0):null,meanSeconds:mean(reviewSeconds)},rows:scored}
+  result.accuracy=decided?safelyCorrect/decided:null
+  result.holdout={examples:seen.size,automaticallyDecided:decided,classificationCorrect:correct,classificationAccuracy:decided?correct/decided:null,safelyCorrect,boundaryToleranceSeconds:tolerance,coverage:seen.size?decided/seen.size:null,falseSkip,missedSkip,protectedBodyCuts,protectedBodySeconds,boundaryErrorSeconds:{count:errors.length,mean:mean(errors),p95:errors.length?sorted[Math.ceil(errors.length*.95)-1]:null,max:errors.length?sorted.at(-1):null},reviewTime:{observations:reviewSeconds.length,totalSeconds:reviewSeconds.length?reviewSeconds.reduce((a,b)=>a+b,0):null,meanSeconds:mean(reviewSeconds)},rows:scored}
   return result
 }
 module.exports = { evaluate }
