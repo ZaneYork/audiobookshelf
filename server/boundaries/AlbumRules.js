@@ -12,9 +12,10 @@ class AlbumRules {
     const model=Review.chapters(item),source=await this.manager.sourceEnvelope(item.getTrackList(null),0,true)
     const state=await this.manager.read(this.key(item))
     const current=state?.assetRevision===source.assetRevision && state.geometryRevision===model.geometryRevision && state.engineVersion===Matcher.VERSION?state:{version:1,revision:hash([source.assetRevision,model.geometryRevision,Matcher.VERSION]),rules:[],hits:[],history:[],assetRevision:source.assetRevision,geometryRevision:model.geometryRevision,engineVersion:Matcher.VERSION}
-    const manual=await this.manager.read(this.manager.key(item.id))
+    const rawManual=await this.manager.read(this.manager.key(item.id)),manual=rawManual?.assetRevision===source.assetRevision?rawManual:null
     const corpus=require('./ManualLearning').reconcile(await this.corpus(item,model,source),manual,item,model,source)
-    const liveState={...current,rules:current.rules.map(rule=>({...rule,references:rule.references.filter(ref=>ref.evidence?.approval!=='human-edge-review'||corpus.references.some(r=>r.id===ref.id))}))}
+    const liveRules=current.rules.map(rule=>{const references=rule.references.filter(ref=>ref.evidence?.approval!=='human-edge-review'||corpus.references.some(r=>r.id===ref.id));return {...rule,references,referenceIds:rule.referenceIds.filter(id=>references.some(ref=>ref.id===id))}}).filter(rule=>rule.references.length)
+    const liveState={...current,rules:liveRules}
     return require('./AlbumEvidenceReuse').hydrate({model,source,state:liveState,corpus,manual,markerRevision:require('./ManualEdges').revision(manual),corpusRevision:hash(corpus)},this.manager)
   }
   async corpus(item,model,source){
@@ -178,7 +179,7 @@ class AlbumRules {
     const model=Review.chapters(item),state=await this.manager.read(this.key(item))
     let base=manifest.segments.filter(s=>s.evidence?.route!=='album-rule-v1')
     if(state?.assetRevision!==manifest.assetRevision || state.geometryRevision!==model.geometryRevision || state.engineVersion!==Matcher.VERSION)return {...manifest,segments:base,manifestRevision:base.length===manifest.segments.length?manifest.manifestRevision:hash([manifest.assetRevision,manifest.enabled,base])}
-    const manual=await this.manager.read(this.manager.key(item.id)),workflow=await this.manager.read('book-rule-workflow-'+hash(item.id)),rawCorpus=await this.manager.read('album-rule-corpus-'+hash(item.id))
+    const rawManual=await this.manager.read(this.manager.key(item.id)),manual=rawManual?.assetRevision===manifest.assetRevision?rawManual:null,workflow=await this.manager.read('book-rule-workflow-'+hash(item.id)),rawCorpus=await this.manager.read('album-rule-corpus-'+hash(item.id))
     const corpus=rawCorpus?require('./ManualLearning').reconcile(rawCorpus,manual,item,model,manifest):null
     const withdrawnRules=new Set(state.rules.filter(r=>r.references.some(ref=>ref.evidence?.approval==='human-edge-review'&&!corpus?.references.some(live=>live.id===ref.id))).map(r=>r.id))
     // Imported automatic samples are not manual decisions. Once the current
