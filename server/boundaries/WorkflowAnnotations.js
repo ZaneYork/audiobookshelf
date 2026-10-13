@@ -23,4 +23,13 @@ function normalize(answer,payload){
   if(position!==null){if(!slots.has('full')||!slots.has('confirmation'))throw Error('Incomplete independent annotation pair');actions.splice(position,0,{type:'annotate',key:target.key,full:slots.get('full'),confirmation:slots.get('confirmation')})}
   return {...answer,actions}
 }
-module.exports={normalize}
+function validate(answer,payload){
+  const normalized=normalize(answer,payload)
+  for(const action of normalized.actions){
+    if(!['annotate','upsert-rule','remove-rule','upgrade-asr','extend-window','unresolved'].includes(action.type))throw Error('Unsupported workflow action')
+    if(['annotate','upgrade-asr','extend-window','unresolved'].includes(action.type)&&action.key!==payload.target.key)throw Error('Foreign workflow target')
+    if(action.type==='annotate')for(const role of ['full','confirmation'])require('./SemanticEdgeAnnotation').validate(payload.target[role].annotationInput,action[role])
+  }
+  return normalized
+}
+module.exports={normalize,validate}

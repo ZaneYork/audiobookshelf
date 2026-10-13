@@ -107,7 +107,7 @@ class BookRecognitionWorkflow {
     return kind==='intro'?Math.abs(a.start-unit.start)<=.02&&Math.abs(a.start-b.start)<=.02&&a.end-b.end>=.5:Math.abs(a.end-unit.end)<=.25&&Math.abs(a.end-b.end)<=.02&&b.start-a.start>=.5
   }
   async actions(item,user,c,row,payload,answer,none){
-    answer=require('./WorkflowAnnotations').normalize(answer,payload)
+    answer=this.adapter.prepareDecision?await this.adapter.prepareDecision(payload,answer):require('./WorkflowAnnotations').normalize(answer,payload)
     if(stamp(await this.context(item))!==stamp(c))return {changed:false,stale:true}
     let drafts=c.state.rules.map(publicRule),changed=false,reason='no-progress',newReference=null,resolution=null
     const edge=c.corpus.edges.find(e=>e.key===row.key),unit=c.model.units.find(u=>u.id===row.unitId)

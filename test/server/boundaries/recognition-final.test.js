@@ -37,6 +37,20 @@ describe('Final recognition recovery and human feedback',()=>{
   await assert.rejects(adapter.verifyAnnotation(input),/Invalid scoped/);await assert.rejects(adapter.verifyAnnotation(input),/Invalid scoped/);assert.equal(calls,2)
  })
 
+ it('repairs a foreign workflow key once, preserving indices and quality, and reuses the repair offline',async()=>{
+  const adapter=new BookRecognitionAdapter(manager),t={id:'protocol',modelId:'small',realInference:true,alignmentValid:true,start:0,end:55,duration:55,words:word(body)},input={version:1,inputId:'workflow',target:{key:'edge-key',unitId:'chapter-id',full:{annotationInput:Edge.buildInput(t,'intro')},confirmation:{annotationInput:Edge.buildInput({...t,id:'protocol-confirm'},'intro')}}}
+  const action={type:'annotate',key:'chapter-id',full:annotation(input.target.full.annotationInput,'body'),confirmation:annotation(input.target.confirmation.annotationInput,'body')},answer={version:1,inputId:input.inputId,actions:[action]};let calls=0
+  manager.intelligence.context=async()=>({identity:'fixture',completeJSON:async()=>{calls++;return {...answer,actions:[{...action,key:input.target.key}]}}})
+  const result=await adapter.prepareDecision(input,answer);assert.equal(result.actions[0].key,'edge-key');assert.deepEqual(result.actions[0].full,action.full);await adapter.prepareDecision(input,answer);assert.equal(calls,1)
+  manager.intelligence.context=()=>{throw Error('No provider in offline mode')};assert.deepEqual(await new BookRecognitionAdapter(manager,{cacheOnly:true}).prepareDecision(input,answer),result)
+ })
+ it('rejects a protocol repair that strengthens low quality and never repeatedly bills that failure',async()=>{
+  const adapter=new BookRecognitionAdapter(manager),t={id:'protocol-unsafe',modelId:'small',realInference:true,alignmentValid:true,start:0,end:55,duration:55,words:word(body)},input={version:1,inputId:'workflow',target:{key:'edge-key',full:{annotationInput:Edge.buildInput(t,'intro')},confirmation:{annotationInput:Edge.buildInput({...t,id:'protocol-unsafe-confirm'},'intro')}}}
+  const full=annotation(input.target.full.annotationInput,'intro',0,2);full.quality.segment='low'
+  const action={type:'annotate',key:'wrong',full,confirmation:annotation(input.target.confirmation.annotationInput,'intro',0,2)},answer={version:1,inputId:input.inputId,actions:[action]};let calls=0
+  manager.intelligence.context=async()=>({identity:'fixture',completeJSON:async()=>{calls++;return {...answer,actions:[{...action,key:input.target.key,full:{...full,quality:{...full.quality,segment:'adequate'}}}]}}})
+  await assert.rejects(adapter.prepareDecision(input,answer),/changed semantic/);await assert.rejects(adapter.prepareDecision(input,answer),/repair rejected/);assert.equal(calls,1)
+ })
  it('bounds semantic-quality recovery to the next model and the configured fallback window',async()=>{
   const adapter=new BookRecognitionAdapter(manager),calls=[];adapter.windowPolicy=async()=>({initial:60,fallback:180});adapter.transcribe=async(_i,_u,_s,_k,_e,action)=>{calls.push(action);return action}
   await adapter.recoverSemantic(item,model.units[0],source,'intro',{stage:'sensevoice-small',full:{duration:60}})
