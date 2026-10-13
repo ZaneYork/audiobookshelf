@@ -1296,7 +1296,7 @@
   "BoundaryRecognize": "Recognize whole book",
   "BoundaryAssist": "ASR & evidence",
   "BoundaryTrackFallback": "No chapter metadata: these rows use the existing audio track units.",
-  "BoundaryChapterSeconds": "Times are relative to the start of this chapter. Leave both fields empty to remove a marker.",
+  "BoundaryChapterSeconds": "Times are relative to the start of this chapter, in seconds. Choose a decision for each edge; empty fields alone do not change its decision.",
   "BoundaryNoTranscript": "No cached transcript for this chapter.",
   "BoundaryWordTimes": "Word timestamps",
   "BoundaryEvidence": "Recognition evidence",

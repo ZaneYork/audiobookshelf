@@ -1296,7 +1296,7 @@
   "BoundaryRecognize": "识别整本书",
   "BoundaryAssist": "转写与依据",
   "BoundaryTrackFallback": "没有章节元数据：列表按现有音轨单元显示。",
-  "BoundaryChapterSeconds": "时间从本章起点计算，单位为秒；起止时间都留空可移除标记。",
+  "BoundaryChapterSeconds": "时间从本章起点计算，单位为秒。请分别选择片头、片尾的确认方式；仅清空时间不会改变该侧结论。",
   "BoundaryNoTranscript": "本章暂无已缓存转写。",
   "BoundaryWordTimes": "逐词时间戳",
   "BoundaryEvidence": "识别依据",
