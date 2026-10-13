@@ -10,7 +10,7 @@ const stamp=c=>hash([c.source.assetRevision,c.model.geometryRevision,c.state.rev
 function semanticState(c){const rules=[...new Set(c.state.rules.map(r=>JSON.stringify({kind:r.kind,mode:r.mode,parts:r.parts.map(p=>JSON.stringify(p.map(({tokens,number})=>({tokens,number})))).sort(),references:r.references.map(ref=>JSON.stringify([Matcher.normalize(ref.text),ref.duration,ref.unitId])).sort(),gap:r.maxGapSyllables??null,window:r.window||null})))].sort();return hash([rules,c.corpusRevision,c.markerRevision])}
 function noneStamp(c,key){
   const edge=c.corpus.edges.find(e=>e.key===key),unit=edge&&c.model.units.find(u=>u.id===edge.unitId)
-  return hash([c.source.assetRevision,c.model.geometryRevision,c.state.revision,edge?.full||null,edge?.confirmation||null,unit&&require('./ManualEdges').state(c.manual,unit,edge.kind)])
+  return hash([c.source.assetRevision,c.model.geometryRevision,edge?.full||null,edge?.confirmation||null,unit&&require('./ManualEdges').state(c.manual,unit,edge.kind)])
 }
 function failure(message){const e=Error(message);e.status=409;return e}
 
@@ -184,7 +184,7 @@ class BookRecognitionWorkflow {
     let c=await this.context(item),prior=await this.manager.read(this.key(item));if(prior?.assetRevision!==c.source.assetRevision||prior?.geometryRevision!==c.model.geometryRevision)prior=null
     const none=new Map((prior?.rows||[]).filter(r=>r.status==='none').map(r=>[r.key,{stamp:r.evidence?.validationStamp || (prior.ruleRevision===c.state.revision&&prior.corpusRevision===c.corpusRevision&&prior.markerRevision===c.markerRevision?noneStamp(c,r.key):'stale'),reason:r.reason,evidence:r.evidence}]))
     const roundLimit=this.maxRounds||Math.min(20000,(c.recognitionUnitIds?.length||c.model.units.length)*8+64)
-    const attempted=new Set(),reasons=new Map(),seenSemanticStates=new Set();let evaluated=null,evaluatedStamp=null;await this.seed(item,c)
+    const attempted=new Set(),visits=new Map(),reasons=new Map(),seenSemanticStates=new Set();let evaluated=null,evaluatedStamp=null;await this.seed(item,c)
     for(let round=0;round<roundLimit&&!this.manager.closed;round++){
       c=await this.context(item)
       let cycle=false
@@ -195,10 +195,10 @@ class BookRecognitionWorkflow {
       if(rows.every(r=>solved.has(r.status)))return this.persist(item,c,rows,'complete',round)
       if(cycle)return this.persist(item,c,rows,'partial',round,'rule-semantic-cycle-resumable')
       await this.persist(item,c,rows,'running',round)
-      const row=rows.find(r=>!solved.has(r.status)&&!attempted.has(hash([stamp(c),r.key])))
+      const row=rows.filter(r=>!solved.has(r.status)).sort((a,b)=>(visits.get(a.key)||0)-(visits.get(b.key)||0)).find(r=>!attempted.has(this.payload(item,c,r,round).inputId))
       if(!row)return this.persist(item,c,rows,'partial',round,'no-progress-resumable')
       const edge=c.corpus.edges.find(e=>e.key===row.key),unit=c.model.units.find(u=>u.id===row.unitId),payload=this.payload(item,c,row,round)
-      const attemptKey=hash([stamp(c),row.key]);attempted.add(attemptKey)
+      const attemptKey=payload.inputId;attempted.add(attemptKey);visits.set(row.key,(visits.get(row.key)||0)+1)
       if(!edge?.full||!Matcher.validTranscript(edge.full,unit)||!edge?.confirmation||!Matcher.validTranscript(edge.confirmation,unit)){
         await this.persist(item,c,rows.map(r=>r.key===row.key?{...r,status:'transcribing'}:r),'running',round)
         let replacement=null;try{replacement=await (this.adapter.recover ? this.adapter.recover(item,unit,c.source,row.kind,edge) : this.adapter.transcribe(item,unit,c.source,row.kind,edge))}catch{reasons.set(row.key,'transcription-unavailable-or-budget');continue}

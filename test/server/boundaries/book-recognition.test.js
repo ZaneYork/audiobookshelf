@@ -79,7 +79,7 @@ describe('One-click book recognition, versioned rules and resumable edge states'
   try{await controller.recognizeBoundaries({user,libraryItem:item},{status(code){assert.equal(code,202);return this},json(value){accepted=value}})}finally{module.getBoundaryManager=original}
   assert.equal(accepted.state,'running');await manager.bookRecognition.wait(item)
   const state=await manager.bookRecognition.status(item,source,model),context=await manager.albumRules.context(item)
-  assert.equal(state.state,'complete');assert.deepEqual(state.counts,{present:3,none:3,manual:0,unresolved:0,conflict:0});assert.equal(context.state.rules.length,2);assert.equal(modelInputs.length,7);assert.ok(!modelInputs.some(i=>i.target.key==='1-intro'));assert.ok(modelInputs.find(i=>i.target.key==='2-intro').rules.length>0)
+  assert.equal(state.state,'complete');assert.deepEqual(state.counts,{present:3,none:3,manual:0,unresolved:0,conflict:0});assert.equal(context.state.rules.length,2);assert.equal(modelInputs.length,5);assert.ok(!modelInputs.some(i=>i.target.key==='1-intro'));assert.ok(modelInputs.find(i=>i.target.key==='2-intro').rules.length>0)
   const before=modelInputs.length;await run();assert.equal(modelInputs.length,before)
  })
  it('distinguishes deliberately skipped cache-only stages from ASR failure or a provider connection failure',async()=>{
