@@ -94,8 +94,11 @@ class BookRecognitionAdapter {
       const normalized=validate(repaired,input)
       // Protocol recovery must not silently strengthen a known semantic verdict.
       for(const action of normalized.actions)if(action.type==='annotate')for(const role of ['full','confirmation']){
-        const value=action[role],previous=(answer?.actions||[]).flatMap(a=>[a.full,a.confirmation]).filter(a=>a?.inputId===value.inputId)
-        for(const prior of previous)for(const field of ['classification','firstWord','lastWord','quality'])if(prior[field]!==undefined&&hash(prior[field])!==hash(value[field]))throw Error('Schema repair changed semantic assessment')
+        const value=action[role],previous=(answer?.actions||[]).flatMap(a=>[a?.full,a?.confirmation]).filter(a=>a?.inputId===value.inputId)
+        for(const prior of previous){
+          for(const field of ['classification','firstWord','lastWord'])if(prior[field]!==undefined&&prior[field]!==value[field])throw Error('Schema repair changed semantic assessment')
+          for(const field of ['context','transition','segment'])if(prior.quality?.[field]!==undefined&&prior.quality[field]!==value.quality[field])throw Error('Schema repair changed semantic assessment')
+        }
       }
       await this.manager.write(providerKey,{answer:repaired});await this.manager.write(key+'-index',{providerKey})
       return normalized

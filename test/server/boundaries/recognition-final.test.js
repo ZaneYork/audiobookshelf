@@ -40,7 +40,7 @@ describe('Final recognition recovery and human feedback',()=>{
  it('repairs a foreign workflow key once, preserving indices and quality, and reuses the repair offline',async()=>{
   const adapter=new BookRecognitionAdapter(manager),t={id:'protocol',modelId:'small',realInference:true,alignmentValid:true,start:0,end:55,duration:55,words:word(body)},input={version:1,inputId:'workflow',target:{key:'edge-key',unitId:'chapter-id',full:{annotationInput:Edge.buildInput(t,'intro')},confirmation:{annotationInput:Edge.buildInput({...t,id:'protocol-confirm'},'intro')}}}
   const action={type:'annotate',key:'chapter-id',full:annotation(input.target.full.annotationInput,'body'),confirmation:annotation(input.target.confirmation.annotationInput,'body')},answer={version:1,inputId:input.inputId,actions:[action]};let calls=0
-  manager.intelligence.context=async()=>({identity:'fixture',completeJSON:async()=>{calls++;return {...answer,actions:[{...action,key:input.target.key}]}}})
+  manager.intelligence.context=async()=>({identity:'fixture',completeJSON:async()=>{calls++;return {...answer,actions:[{...action,key:input.target.key,full:{...action.full,quality:{segment:'adequate',transition:'adequate',context:'adequate'}}}]}}})
   const result=await adapter.prepareDecision(input,answer);assert.equal(result.actions[0].key,'edge-key');assert.deepEqual(result.actions[0].full,action.full);await adapter.prepareDecision(input,answer);assert.equal(calls,1)
   manager.intelligence.context=()=>{throw Error('No provider in offline mode')};assert.deepEqual(await new BookRecognitionAdapter(manager,{cacheOnly:true}).prepareDecision(input,answer),result)
  })
