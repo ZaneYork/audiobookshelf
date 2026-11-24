@@ -1370,5 +1370,15 @@
   "BoundaryReviewPreserve": "保持当前判断",
   "BoundaryReviewPresent": "确认这些跳过区间",
   "BoundaryReviewNone": "已确认：没有可跳过片段",
-  "BoundaryReviewUnreviewed": "尚未确认：继续自动识别"
+  "BoundaryReviewUnreviewed": "尚未确认：继续自动识别",
+  "BoundaryRuleStatus_none": "已确认无",
+  "BoundaryRuleStatus_present": "已匹配",
+  "BoundaryRuleStatus_manual": "人工确认保护",
+  "BoundaryRuleReason_bgm-envelope-start": "片头前导音乐扩展至章首",
+  "BoundaryRuleReason_bgm-envelope-end": "片尾音乐扩展至章末",
+  "BoundaryRuleReason_post-intro-tagline": "包含片头后完整播报或推荐语",
+  "BoundaryRuleReason_m4b-boundary-split": "M4B 跨章过渡切分",
+  "BoundaryRuleReason_l1-acoustic-template": "声学指纹匹配",
+  "BoundaryRuleReason_l1-verified-acoustic-template": "已验证声学指纹匹配",
+  "BoundaryRuleReason_human-acoustic-template-match": "从人工复核样本复用"
 }

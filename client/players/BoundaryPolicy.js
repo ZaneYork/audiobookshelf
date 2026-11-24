@@ -1,4 +1,6 @@
 // Source-time seconds, half-open intervals. Chapters never imply skip permission.
+export const COALESCE_EPSILON = 0.08
+
 export class BoundaryPolicy {
   constructor(manifest, assetRevision, duration, allowCompletion = false) {
     this.segments = []
@@ -12,10 +14,10 @@ export class BoundaryPolicy {
     this.revision = manifest?.manifestRevision
     if (!manifest || !Array.isArray(manifest.segments) || !Number.isFinite(manifest.duration) || !Number.isFinite(duration) || duration <= 0 || manifest.version !== 1 || manifest.enabled !== true || manifest.state !== 'ready' || manifest.assetRevision !== assetRevision || !assetRevision || Math.abs(manifest.duration - duration) > 0.05) return
     if (manifest.segments.some(s => !s || typeof s !== 'object')) return
-    const segments = manifest.segments.filter(s => s.reviewStatus === 'approved').slice().sort((a,b) => a.start - b.start)
+    const segments = manifest.segments.filter(s => s.reviewStatus === 'approved').slice().sort((a, b) => a.start - b.start)
     const ids = new Set(); let end = 0, skipped = 0
     for (const s of segments) {
-      if (typeof s.id !== 'string' || !s.id || ids.has(s.id) || !['intro','outro'].includes(s.kind) || !Number.isFinite(s.start) || !Number.isFinite(s.end) || s.start < end || s.start < 0 || s.end <= s.start || s.end > duration) return
+      if (typeof s.id !== 'string' || !s.id || ids.has(s.id) || !['intro', 'outro'].includes(s.kind) || !Number.isFinite(s.start) || !Number.isFinite(s.end) || s.start < end - 1e-6 || s.start < 0 || s.end <= s.start || s.end > duration) return
       ids.add(s.id); end = s.end; skipped += s.end - s.start
     }
     if (skipped >= duration) return
@@ -30,12 +32,12 @@ export class BoundaryPolicy {
   }
   updated(manifest) {
     const next = new BoundaryPolicy(manifest, this.assetRevision, this.duration, this.allowCompletion)
-    const visited = [...this.visitedRanges, ...this.segments.filter(s => this.handled.has(s.id))].sort((a,b) => a.start - b.start).reduce((ranges,s) => {
+    const visited = [...this.visitedRanges, ...this.segments.filter(s => this.handled.has(s.id))].sort((a, b) => a.start - b.start).reduce((ranges, s) => {
       const last = ranges[ranges.length - 1]
-      if (last && s.start <= last.end) last.end = Math.max(last.end,s.end)
-      else ranges.push({start:s.start,end:s.end})
+      if (last && s.start <= last.end + COALESCE_EPSILON) last.end = Math.max(last.end, s.end)
+      else ranges.push({ start: s.start, end: s.end })
       return ranges
-    },[])
+    }, [])
     next.visitedRanges = visited
     next.manualPoints = new Set(this.manualPoints)
     for (const s of next.segments) if (visited.some(v => s.start < v.end && v.start < s.end) || [...next.manualPoints].some(t => s.start <= t && t < s.end)) next.handled.add(s.id)
@@ -53,7 +55,12 @@ export class BoundaryPolicy {
     if (!s) return null
     let target = s.end
     const ids = [s.id]
-    for (const next of this.segments) if (next.start === target && !this.handled.has(next.id)) { target = next.end; ids.push(next.id) }
+    for (const next of this.segments) {
+      if (next.start >= target - 1e-6 && next.start <= target + COALESCE_EPSILON && !this.handled.has(next.id)) {
+        target = next.end
+        ids.push(next.id)
+      }
+    }
     if (target >= this.duration && (!this.allowCompletion || s.kind !== 'outro')) return null
     // Commit before issuing async seek, so buffered/repeated callbacks cannot loop.
     ids.forEach(id => this.handled.add(id))

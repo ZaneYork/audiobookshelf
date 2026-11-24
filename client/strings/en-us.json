@@ -1370,5 +1370,15 @@
   "BoundaryReviewPreserve": "Keep current decision",
   "BoundaryReviewPresent": "Confirm these intervals",
   "BoundaryReviewNone": "Confirmed: no skippable segment",
-  "BoundaryReviewUnreviewed": "Not reviewed: allow automatic recognition"
+  "BoundaryReviewUnreviewed": "Not reviewed: allow automatic recognition",
+  "BoundaryRuleStatus_none": "Confirmed absent",
+  "BoundaryRuleStatus_present": "Matched",
+  "BoundaryRuleStatus_manual": "Manual edit protected",
+  "BoundaryRuleReason_bgm-envelope-start": "Full leading BGM envelope from chapter start",
+  "BoundaryRuleReason_bgm-envelope-end": "Full trailing BGM envelope to chapter end",
+  "BoundaryRuleReason_post-intro-tagline": "Complete post-intro tagline/promo before body",
+  "BoundaryRuleReason_m4b-boundary-split": "M4B cross-chapter boundary split",
+  "BoundaryRuleReason_l1-acoustic-template": "Acoustic template match",
+  "BoundaryRuleReason_l1-verified-acoustic-template": "Verified acoustic template match",
+  "BoundaryRuleReason_human-acoustic-template-match": "Learned from manual chapter review"
 }

@@ -22,6 +22,7 @@ class BoundaryManager {
     this.llm = new (require('./LlmSettings').LlmSettings)(this)
     this.intelligence = this.llm // One persisted connection, including the existing saved key.
     this.sourceIdentity = new (require('./SourceIdentity').SourceIdentity)(this)
+    this.v2Bridge = new (require('./V2BoundaryBridge').V2BoundaryBridge)(this, options.v2 || {})
     this.automatic = new (require('./AutomaticBookManager').AutomaticBookManager)(this, options.autoAsr || { binary: process.env.ABS_BOUNDARY_ASR_BINARY, model: process.env.ABS_BOUNDARY_ASR_MODEL, ffmpeg: options.ffmpeg, language: process.env.ABS_BOUNDARY_ASR_LANGUAGE,
       tiered: process.env.ABS_BOUNDARY_FUNASR_PYTHON && process.env.ABS_BOUNDARY_FUNASR_WORKER && process.env.ABS_BOUNDARY_FUNASR_MODELS ? { python: process.env.ABS_BOUNDARY_FUNASR_PYTHON, worker: process.env.ABS_BOUNDARY_FUNASR_WORKER, modelsRoot: process.env.ABS_BOUNDARY_FUNASR_MODELS } : null })
     this.albumRules = new (require('./AlbumRules').AlbumRules)(this)
@@ -240,7 +241,7 @@ class BoundaryManager {
     const cached = await this.read('features-' + key)
     if (cached) return { start, features: cached.features }
     const result = await new Promise((resolve, reject) => {
-      const binary = this.options.ffmpeg || process.env.FFMPEG_PATH || 'ffmpeg'
+      const binary = this.options.ffmpeg || process.env.FFMPEG_PATH || this.v2Bridge?.ffmpegPath || 'ffmpeg'
       // Arguments are passed directly; request input never supplies a path or shell command.
       const args = ['-v', 'error', '-nostdin', '-ss', String(start), '-i', track.metadata.path, '-t', String(duration), '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1']
       const child = process.platform === 'win32' ? spawn(binary, args, { stdio: ['ignore', 'pipe', 'ignore'] }) : spawn('/usr/bin/nice', ['-n', '10', binary, ...args], { stdio: ['ignore', 'pipe', 'ignore'] })
@@ -336,6 +337,7 @@ class BoundaryManager {
   }
   close() {
     this.closed = true
+    this.v2Bridge?.close()
     this.albumRules?.close()
     this.jobs.clear()
     this.child?.kill()

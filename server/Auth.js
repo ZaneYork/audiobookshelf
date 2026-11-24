@@ -1,3 +1,4 @@
+require('./libs/nodeCompat')
 const { Request, Response, NextFunction } = require('express')
 const passport = require('passport')
 const JwtStrategy = require('passport-jwt').Strategy

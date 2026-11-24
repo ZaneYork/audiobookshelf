@@ -19,7 +19,7 @@ async function ranges(owner,item,unit,assetRevision,full,confirmation){
   for(const part of unit.parts)proofs.push([part.fileId,(await manager.sourceIdentity.inspect(part.track)).signature])
   const key='rule-silence-'+hash([VERSION,assetRevision,unit.id,unit.version,full.start,full.end,proofs]),cached=await manager.read(key)
   let values=cached?.ranges
-  if(!values){values=[];for(const part of sourceParts(unit,full.start,Math.min(full.end,unit.end)))values.push(...await measure(manager.automatic.options.ffmpeg||process.env.FFMPEG_PATH||'ffmpeg',part,owner));await manager.write(key,{version:VERSION,assetRevision,unitId:unit.id,unitVersion:unit.version,ranges:values,thresholdDb:-65,allOriginalAudioChannels:true,newASR:0})}
+  if(!values){values=[];for(const part of sourceParts(unit,full.start,Math.min(full.end,unit.end)))values.push(...await measure(manager.automatic.options.ffmpeg||process.env.FFMPEG_PATH||manager.v2Bridge?.ffmpegPath||'ffmpeg',part,owner));await manager.write(key,{version:VERSION,assetRevision,unitId:unit.id,unitVersion:unit.version,ranges:values,thresholdDb:-65,allOriginalAudioChannels:true,newASR:0})}
   return values.map(r=>({...r,unitId:unit.id,unitVersion:unit.version,method:'silence-measured',evidenceId:key,transcriptIds:[full.id,confirmation.id]}))
 }
 module.exports={VERSION,ranges}

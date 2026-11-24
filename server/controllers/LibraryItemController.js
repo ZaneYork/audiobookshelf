@@ -112,6 +112,10 @@ class LibraryItemController {
       const chapter=model.units.find(u=>u.chapterId===req.query.chapterId)
       if(!chapter)return res.sendStatus(404)
       const source=await manager.sourceEnvelope(req.libraryItem.getTrackList(null),0,true)
+      if(manager.bookRecognition?.canSyncV2?.(req.libraryItem)){
+        const assist=await manager.v2Bridge.assistChapter({book:manager.v2Bridge.buildBookPayload(req.libraryItem,model,source),chapterId:chapter.chapterId,unitId:chapter.id,transcribeIfMissing:req.query.transcribe==='1'})
+        if(assist.transcripts?.length || req.query.transcribe==='1')return res.json({chapterId:chapter.chapterId,chapterVersion:chapter.version,assetRevision:source.assetRevision,transcripts:assist.transcripts||[],l1Edges:assist.l1Edges||null,predictionRows:assist.predictionRows||null})
+      }
       const imported=await manager.read('chapter-assistance-'+require('../boundaries/contract').hash(req.libraryItem.id))
       const record=await manager.read(manager.automatic.key(req.libraryItem))
       const rows=imported?.assetRevision===source.assetRevision?imported.transcripts||[]:record?.assetRevision===source.assetRevision?record.transcripts||[]:[]

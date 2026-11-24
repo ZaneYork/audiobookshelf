@@ -1,3 +1,5 @@
+require('./server/libs/nodeCompat')
+
 const optionDefinitions = [
   { name: 'config', alias: 'c', type: String },
   { name: 'metadata', alias: 'm', type: String },

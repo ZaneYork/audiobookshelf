@@ -94,13 +94,15 @@ class AutomaticBookManager {
     const record = await this.manager.read(this.key(item)),
       budget = (await this.manager.read('auto-budget-' + hash(item.id))) || {}
     const manual = await this.manager.read(this.manager.key(item.id, null))
-    const manualAvailable = manual?.origin === 'manual' && manual.enabled && manual.segments?.some(s => s.reviewStatus === 'approved') && manual.assetRevision === (await this.manager.sourceEnvelope(item.getTrackList(null))).assetRevision
+    const currentAsset = (await this.manager.sourceEnvelope(item.getTrackList(null))).assetRevision
+    const manualAvailable = manual?.origin === 'manual' && manual.enabled && manual.segments?.some(s => s.reviewStatus === 'approved') && manual.assetRevision === currentAsset
+    const v2Ready = await this.manager.albumRules?.hasPlaybackReady?.(item, currentAsset)
     return {
       version: 1,
       ...preference,
       bookSettings: await this.bookSettings(item),
       canEdit: !!user?.canUpdate,
-      state: manualAvailable ? 'reliable-markers' : !this.configured ? 'unavailable' : record?.state || 'idle',
+      state: manualAvailable || v2Ready ? 'reliable-markers' : !this.configured ? 'unavailable' : record?.state || 'idle',
       patternRevision: record?.patternRevision || '',
       provider: 'local',
       canConfigureLLM: !!user?.isAdminOrUp,
@@ -199,7 +201,7 @@ class AutomaticBookManager {
     for (const part of parts) args.push('-ss', String(part.fileStart), '-t', String(part.fileEnd - part.fileStart), '-i', part.track.metadata.path)
     const filters = parts.map((_, index) => `[${index}:a]aresample=${sampleRate},aformat=sample_fmts=s16:channel_layouts=mono[a${index}]`).join(';') + ';' + parts.map((_, index) => `[a${index}]`).join('') + `concat=n=${parts.length}:v=0:a=1[out]`
     args.push('-filter_complex', filters + `;[out]atrim=end_sample=${Math.round((range[1] - range[0]) * sampleRate)},asetpts=PTS-STARTPTS[bounded]`, '-map', '[bounded]', '-ar', String(sampleRate), '-ac', '1', '-f', 's16le', 'pipe:1')
-    const pcm = await run(this.options.ffmpeg || process.env.FFMPEG_PATH || 'ffmpeg', args, this.manager, Math.ceil((range[1] - range[0]) * sampleRate * 2) + 64000, 60000)
+    const pcm = await run(this.options.ffmpeg || process.env.FFMPEG_PATH || this.manager.v2Bridge?.ffmpegPath || 'ffmpeg', args, this.manager, Math.ceil((range[1] - range[0]) * sampleRate * 2) + 64000, 60000)
     pcm.sourceClock = await require('./DecodedSourceClock').inspect(pcm, range, parts, this.manager, {...this.options,sampleRate})
     for (let index = 0; index < parts.length; index++) if (signatures[index] !== (await this.manager.sourceIdentity.inspect(parts[index].track)).signature) pcm.sourceClock.status = 'source-changed-during-decode'
     pcm.sampleRate = sampleRate
