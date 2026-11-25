@@ -1,9 +1,9 @@
 const { spawn } = require('node:child_process')
 let active = 0
 
-// Explicit administrator audition only. Never create/sync a listening session.
+// Explicit editor audition only. Never create/sync a listening session.
 async function preview(req, res) {
-  if (!req.user.isAdminOrUp || !req.user.canUpdate) return res.sendStatus(403)
+  if (!req.user?.canUpdate) return res.sendStatus(403)
   const { getBoundaryManager } = require('./BoundaryManager')
   const episodeId = req.query.episode || null
   if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(e => e.id === episodeId)) return res.sendStatus(404)
@@ -15,7 +15,7 @@ async function preview(req, res) {
   if (req.query.assetRevision !== envelope.assetRevision) return res.status(409).json({ error: 'Source changed; reload before audition' })
   if (active >= 2) return res.status(429).json({ error: 'Another preview is running; retry shortly' })
   active++
-  const binary = process.env.FFMPEG_PATH || 'ffmpeg'
+  const binary = process.env.FFMPEG_PATH || getBoundaryManager().v2Bridge?.ffmpegPath || 'ffmpeg'
   const args = ['-v', 'error', '-nostdin', '-ss', String(start), '-i', track.metadata.path, '-t', String(end - start), '-vn', '-ac', '1', '-ar', '24000', '-f', 'wav', 'pipe:1']
   const child = process.platform === 'win32' ? spawn(binary, args) : spawn('/usr/bin/nice', ['-n', '10', binary, ...args])
   let settled = false

@@ -469,6 +469,59 @@ describe('v2 3-tier recognition bridge, compact storage, manual learning & Bound
         })
         assert.equal(undoRes.statusCode, 200)
         assert.equal(undoRes.body.segments.length, 0, 'Withdrawing Chapter 1 manual edit must remove derived Chapter 2 hit')
+
+        // 3) Verify /boundary-preview allows non-admin editor (canUpdate: true, isAdminOrUp: false) and rejects non-editor (403)
+        const nonAdminEditor = { id: 'abs-ui-editor', canUpdate: true, isAdminOrUp: false }
+        const forbiddenRes = await callController(Controller.previewBoundary, {
+          user: { id: 'listener', canUpdate: false, isAdminOrUp: true },
+          libraryItem: item,
+          query: { fileId: 'wav-1', start: '0', end: '3', assetRevision: 'synth-rev-1' }
+        })
+        assert.equal(forbiddenRes.statusCode, 403)
+
+        const wavChunks = []
+        await new Promise((resolve, reject) => {
+          const previewRes = {
+            headersSent: false,
+            destroyed: false,
+            writableEnded: false,
+            set() {
+              this.headersSent = true
+            },
+            status(c) {
+              reject(new Error(`Unexpected preview status ${c}`))
+              return this
+            },
+            sendStatus(c) {
+              reject(new Error(`Unexpected preview sendStatus ${c}`))
+            },
+            json(p) {
+              reject(new Error(`Unexpected preview json ${JSON.stringify(p)}`))
+            },
+            write(chunk) {
+              wavChunks.push(chunk)
+            },
+            end() {
+              this.writableEnded = true
+              resolve()
+            },
+            destroy() {
+              this.destroyed = true
+              reject(new Error('Preview stream destroyed'))
+            },
+            on() {}
+          }
+          Controller.previewBoundary(
+            {
+              user: nonAdminEditor,
+              libraryItem: item,
+              query: { fileId: 'wav-1', start: '0', end: '2', assetRevision: 'synth-rev-1' }
+            },
+            previewRes
+          ).catch(reject)
+        })
+        const wavOut = Buffer.concat(wavChunks)
+        assert.equal(wavOut.subarray(0, 4).toString('ascii'), 'RIFF')
       } finally {
         isolatedManager.close()
       }
