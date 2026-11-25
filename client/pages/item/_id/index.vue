@@ -80,7 +80,7 @@
           </div>
 
           <!-- Icon buttons -->
-          <div class="flex items-center justify-center md:justify-start pt-4">
+          <div class="flex flex-wrap items-center justify-center md:justify-start gap-y-2 pt-4">
             <ui-btn v-if="showPlayButton" :disabled="isStreaming" color="bg-success" :padding-x="4" small class="flex items-center h-9 mr-2" @click="playItem">
               <span v-show="!isStreaming" class="material-symbols fill text-2xl -ml-2 pr-1 text-white">&#xe037;</span>
               {{ isStreaming ? $strings.ButtonPlaying : $strings.ButtonPlay }}
@@ -103,6 +103,11 @@
             <ui-tooltip v-if="userCanUpdate" :text="$strings.LabelEdit" direction="top">
               <ui-icon-btn icon="&#xe3c9;" outlined class="mx-0.5" :aria-label="$strings.LabelEdit" @click="editClick" />
             </ui-tooltip>
+
+            <ui-btn v-if="isBook && tracks.length && userCanUpdate" color="bg-primary" :padding-x="3" small class="flex items-center h-9 mx-1 border border-gray-600" @click="boundariesClick">
+              <span class="material-symbols text-lg mr-1 text-accent" aria-hidden="true">skip_next</span>
+              <span>{{ $strings.BoundaryHeader }}</span>
+            </ui-btn>
 
             <ui-tooltip v-if="!isPodcast" :text="userIsFinished ? $strings.MessageMarkAsNotFinished : $strings.MessageMarkAsFinished" direction="top">
               <ui-read-icon-btn :disabled="isProcessingReadUpdate" :is-read="userIsFinished" class="mx-0.5" @click="toggleFinished" />
@@ -592,6 +597,10 @@ export default {
     editClick() {
       this.$store.commit('setBookshelfBookIds', [])
       this.$store.commit('showEditModal', this.libraryItem)
+    },
+    boundariesClick() {
+      this.$store.commit('setBookshelfBookIds', [])
+      this.$store.commit('showEditModalOnTab', { libraryItem: this.libraryItem, tab: 'boundaries' })
     },
     checkDescriptionClamped() {
       if (!this.$refs.description) return

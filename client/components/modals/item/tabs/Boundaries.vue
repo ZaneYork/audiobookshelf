@@ -1,7 +1,7 @@
 <template>
-  <div class="w-full h-full overflow-y-auto overflow-x-hidden px-4 py-6">
+  <div class="w-full h-full overflow-y-auto overflow-x-hidden px-3 sm:px-5 py-4">
     <boundaries-review :item-id="libraryItem.id" embedded />
-    <div class="mt-6"><ui-btn small @click="$emit('close')">{{ $strings.ButtonClose }}</ui-btn></div>
+    <div class="mt-5 flex justify-end"><ui-btn small @click="$emit('close')">{{ $strings.ButtonClose }}</ui-btn></div>
   </div>
 </template>
 <script>

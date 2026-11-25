@@ -1,5 +1,5 @@
 <template>
-  <modals-modal v-model="show" name="edit-book" :width="800" :height="height" :processing="processing" :content-margin-top="marginTop">
+  <modals-modal v-model="show" name="edit-book" :width="selectedTab === 'boundaries' ? 960 : 800" :height="height" :processing="processing" :content-margin-top="marginTop">
     <template #outer>
       <div class="absolute top-0 left-0 p-4 landscape:px-4 landscape:py-2 md:portrait:p-5 lg:p-5 w-2/3 overflow-hidden pointer-events-none">
         <h1 class="text-xl md:portrait:text-3xl md:landscape:text-lg lg:text-3xl text-white truncate pointer-events-none">{{ title }}</h1>
@@ -15,10 +15,10 @@
       <component v-if="libraryItem && show" :is="tabName" :library-item="libraryItem" :processing.sync="processing" @close="show = false" @selectTab="selectTab" />
     </div>
 
-    <div v-show="canGoPrev" class="absolute -left-24 top-0 bottom-0 h-full pointer-events-none flex items-center px-6">
+    <div v-show="canGoPrev" class="hidden lg:flex absolute -left-24 top-0 bottom-0 h-full pointer-events-none items-center px-6">
       <button class="material-symbols text-5xl text-white/50 hover:text-white/90 cursor-pointer pointer-events-auto" :aria-label="$strings.ButtonNext" @click.stop.prevent="goPrevBook" @mousedown.prevent>arrow_back_ios</button>
     </div>
-    <div v-show="canGoNext" class="absolute -right-24 top-0 bottom-0 h-full pointer-events-none flex items-center px-6">
+    <div v-show="canGoNext" class="hidden lg:flex absolute -right-24 top-0 bottom-0 h-full pointer-events-none items-center px-6">
       <button class="material-symbols text-5xl text-white/50 hover:text-white/90 cursor-pointer pointer-events-auto" :aria-label="$strings.ButtonPrevious" @click.stop.prevent="goNextBook" @mousedown.prevent>arrow_forward_ios</button>
     </div>
   </modals-modal>
@@ -144,7 +144,7 @@ export default {
       return this.selectedLibraryItem.id
     },
     media() {
-      return this.libraryItem?.media || {}
+      return this.libraryItem?.media || this.selectedLibraryItem?.media || {}
     },
     mediaMetadata() {
       return this.media.metadata || {}
@@ -175,7 +175,7 @@ export default {
       return this.media.ebookFile && !this.media.tracks?.length
     },
     mediaType() {
-      return this.libraryItem?.mediaType || null
+      return this.libraryItem?.mediaType || this.selectedLibraryItem?.mediaType || null
     },
     title() {
       return this.mediaMetadata.title || 'No Title'
