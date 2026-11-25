@@ -444,7 +444,7 @@ class V2BoundaryBridge {
       })
       child.stdin.write(message + '\n', 'utf8', (err) => {
         if (err && this.pending.has(requestId)) {
-          clearTimeout(timer)
+          clearTimeout(entry.timer)
           this.pending.delete(requestId)
           reject(err)
         }

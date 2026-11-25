@@ -149,6 +149,23 @@ describe('v2 3-tier recognition bridge, compact storage, manual learning & Bound
     assert.equal(id.modelsLoaded, false)
     assert.equal(id.models['sensevoice-small'].sha256Verified, true)
     assert.equal(id.models['paraformer-zh'].sha256Verified, true)
+
+    // Verify stdin write error callback cleans up entry.timer cleanly without ReferenceError
+    const origEnsure = manager.v2Bridge._ensureWorker
+    manager.v2Bridge._ensureWorker = () => ({
+      stdin: {
+        write(_data, _enc, cb) {
+          const err = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+          setImmediate(() => cb(err))
+        }
+      }
+    })
+    try {
+      await assert.rejects(manager.v2Bridge.request('ping', {}), /EPIPE/)
+      assert.equal(manager.v2Bridge.pending.size, 0)
+    } finally {
+      manager.v2Bridge._ensureWorker = origEnsure
+    }
   })
 
   it('recognizes all 6 books (120 edges) at 100% safe accuracy via real controller endpoints with compact storage', async () => {
