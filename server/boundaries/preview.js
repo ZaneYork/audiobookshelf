@@ -9,14 +9,27 @@ async function preview(req, res) {
   if (episodeId && !req.libraryItem.media.podcastEpisodes?.some(e => e.id === episodeId)) return res.sendStatus(404)
   const tracks = req.libraryItem.getTrackList(episodeId)
   const track = tracks.find(t => String(t.ino || t.index) === req.query.fileId)
-  const start = Number(req.query.start), end = Number(req.query.end)
-  if (!track || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > track.duration || end - start > 30) return res.sendStatus(400)
+  const rawStart = Number(req.query.start), rawEnd = Number(req.query.end)
+  if (!track || !Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawStart < -0.02 || rawEnd <= rawStart || rawEnd > track.duration + 0.05 || rawEnd - rawStart > 30.05) return res.sendStatus(400)
+  const start = Math.max(0, rawStart)
+  const end = Math.min(track.duration, rawEnd)
+  if (end <= start) return res.sendStatus(400)
   const envelope = await getBoundaryManager().sourceEnvelope(tracks)
   if (req.query.assetRevision !== envelope.assetRevision) return res.status(409).json({ error: 'Source changed; reload before audition' })
   if (active >= 2) return res.status(429).json({ error: 'Another preview is running; retry shortly' })
   active++
   const binary = process.env.FFMPEG_PATH || getBoundaryManager().v2Bridge?.ffmpegPath || 'ffmpeg'
-  const args = ['-v', 'error', '-nostdin', '-ss', String(start), '-i', track.metadata.path, '-t', String(end - start), '-vn', '-ac', '1', '-ar', '24000', '-f', 'wav', 'pipe:1']
+  // Hybrid accurate seek: coarse input seek 3s before target, then exact output seek for frame-accurate MP3/AAC cuts
+  const coarse = Math.max(0, start - 3)
+  const fine = Math.max(0, start - coarse)
+  const args = [
+    '-v', 'error', '-nostdin',
+    ...(coarse > 0 ? ['-ss', coarse.toFixed(6)] : []),
+    '-i', track.metadata.path,
+    ...(fine > 0 ? ['-ss', fine.toFixed(6)] : []),
+    '-t', (end - start).toFixed(6),
+    '-vn', '-ac', '1', '-ar', '24000', '-f', 'wav', 'pipe:1'
+  ]
   const child = process.platform === 'win32' ? spawn(binary, args) : spawn('/usr/bin/nice', ['-n', '10', binary, ...args])
   let settled = false
   const finish = () => { if (!settled) { settled = true; active--; clearTimeout(timer) } }

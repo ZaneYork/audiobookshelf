@@ -530,6 +530,187 @@ describe('v2 3-tier recognition bridge, compact storage, manual learning & Bound
     }
   })
 
+  it('surfaces live in-memory v2 progress via BookRecognitionWorkflow.status() and ChapterReview.snapshot()', async () => {
+    const audioDir = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-v2-live-progress-'))
+    const wavPath = Path.join(audioDir, 'two-ch.wav')
+    await writeSyntheticTwoChapterWav(wavPath)
+    const stat = await fs.stat(wavPath)
+    const item = {
+      id: 'live-progress-book',
+      title: 'Live Progress Test',
+      mediaType: 'book',
+      media: {
+        metadata: { title: 'Live Progress Test' },
+        chapters: [
+          { id: 0, title: '第1集', start: 0, end: 30 },
+          { id: 1, title: '第2集', start: 30, end: 60 }
+        ]
+      },
+      getTrackList: () => [
+        {
+          index: 1,
+          ino: 'live-wav-1',
+          startOffset: 0,
+          duration: 60,
+          metadata: { path: wavPath, filename: 'two-ch.wav', size: stat.size, mtimeMs: stat.mtimeMs }
+        }
+      ]
+    }
+    try {
+      let releaseWorker
+      const gate = new Promise((resolve) => {
+        releaseWorker = resolve
+      })
+      let progressEmit
+      const origRecognize = manager.v2Bridge.recognizeBook.bind(manager.v2Bridge)
+      manager.v2Bridge.recognizeBook = async (params, onProgress) => {
+        progressEmit = onProgress
+        onProgress?.({ type: 'progress', op: 'recognize_book', phase: 'l1_match', completed: 2, total: 4 })
+        await gate
+        return origRecognize(params, onProgress)
+      }
+
+      const startRes = await callController(Controller.recognizeBoundaries, {
+        user: editor,
+        libraryItem: item,
+        body: {}
+      })
+      assert.equal(startRes.statusCode, 202)
+      assert.equal(startRes.body.state, 'running')
+
+      // Wait briefly until stubbed recognizeBook fires first L1 progress event
+      for (let i = 0; i < 40 && !progressEmit; i++) {
+        await new Promise((r) => setTimeout(r, 25))
+      }
+      assert.ok(progressEmit, 'expected recognizeBook onProgress callback')
+
+      const statBeforeProgress = manager.sourceIdentity.stats.statCalls
+      const midProgress = await callController(Controller.getBoundaries, {
+        user: editor,
+        libraryItem: item,
+        query: { review: '1', progress: '1' }
+      })
+      assert.equal(midProgress.statusCode, 200)
+      assert.equal(manager.sourceIdentity.stats.statCalls, statBeforeProgress, 'progress=1 poll must perform 0 fs.stat() calls')
+      assert.equal(midProgress.body.logicalChapters, undefined)
+      assert.ok(JSON.stringify(midProgress.body).length < 512, 'progress=1 payload must stay tiny')
+      assert.equal(midProgress.body.recognition.state, 'running')
+      assert.equal(midProgress.body.recognition.completed, 2)
+      assert.equal(midProgress.body.recognition.total, 4)
+      assert.equal(midProgress.body.recognition.reason, 'l1_match')
+
+      const midCompact = await callController(Controller.getBoundaries, {
+        user: editor,
+        libraryItem: item,
+        query: { review: '1', compact: '1' }
+      })
+      assert.equal(midCompact.statusCode, 200)
+      assert.equal(midCompact.body.sourceChapters, undefined)
+      assert.equal(midCompact.body.sourceFiles, undefined)
+      assert.equal(midCompact.body.logicalChapters[0].edgeStates.intro.ruleAttempts, undefined)
+      assert.equal(midCompact.body.logicalChapters[0].edgeStates.intro.edgeKey, undefined)
+
+      const midReview = await callController(Controller.getBoundaries, {
+        user: editor,
+        libraryItem: item,
+        query: { review: '1' }
+      })
+      assert.equal(midReview.statusCode, 200)
+      assert.equal(midReview.body.recognition.state, 'running')
+      assert.equal(midReview.body.recognition.completed, 2)
+      assert.equal(midReview.body.recognition.total, 4)
+      assert.equal(midReview.body.recognition.reason, 'l1_match')
+
+      progressEmit({ type: 'progress', op: 'recognize_book', phase: 'l2', completed: 3, total: 4 })
+      const midProgress2 = await callController(Controller.getBoundaries, {
+        user: editor,
+        libraryItem: item,
+        query: { review: '1', progress: '1' }
+      })
+      assert.equal(midProgress2.body.recognition.completed, 3)
+      assert.equal(midProgress2.body.recognition.reason, 'l2')
+      const midStatus = await manager.bookRecognition.status(item)
+      assert.equal(midStatus.state, 'running')
+      assert.equal(midStatus.completed, 3)
+      assert.equal(midStatus.total, 4)
+      assert.equal(midStatus.reason, 'l2')
+
+      releaseWorker()
+      await manager.bookRecognition.wait(item)
+      const doneProgress = await callController(Controller.getBoundaries, {
+        user: editor,
+        libraryItem: item,
+        query: { review: '1', progress: '1' }
+      })
+      assert.notEqual(doneProgress.body.recognition.state, 'running')
+      const doneStatus = await manager.bookRecognition.status(item)
+      assert.notEqual(doneStatus.state, 'running')
+    } finally {
+      await fs.rm(audioDir, { recursive: true, force: true })
+    }
+  })
+
+  it('retains v2 overlay hits with sub-millisecond 4-decimal rounding drift (e.g. .968005 -> .9680)', async () => {
+    const item = {
+      id: 'float-round-book',
+      title: 'Float Round Test',
+      mediaType: 'book',
+      media: { metadata: { title: 'Float Round Test' }, chapters: [] },
+      getTrackList: () => [
+        { index: 1, ino: 't1', startOffset: 0, duration: 1127.968005, metadata: { path: '/fake/1.m4a', filename: '1.m4a', size: 100, mtimeMs: 1 } },
+        { index: 2, ino: 't2', startOffset: 1127.968005, duration: 751.856009, metadata: { path: '/fake/2.m4a', filename: '2.m4a', size: 100, mtimeMs: 1 } }
+      ]
+    }
+    const model = Review.chapters(item)
+    const u2 = model.units[1]
+    assert.equal(u2.start, 1127.968005)
+    const assetRevision = 'rev-float-1'
+    await manager.write(manager.albumRules.key(item), {
+      version: 1,
+      v2State: true,
+      engineVersion: 'v2.0.0',
+      assetRevision,
+      geometryRevision: model.geometryRevision,
+      revision: 'rule-rev-1',
+      rules: [],
+      references: [],
+      hits: [
+        {
+          id: 'h-intro-u2',
+          chapterId: u2.chapterId,
+          chapterVersion: u2.version,
+          unitId: u2.id,
+          unitVersion: u2.version,
+          kind: 'intro',
+          start: 1127.968, // -5e-6 below u2.start from 4-decimal rounding!
+          end: 1144.838,
+          reviewStatus: 'approved',
+          evidence: { route: 'v2-recognition', tier: 'L1-acoustic' }
+        },
+        {
+          id: 'h-outro-u2',
+          chapterId: u2.chapterId,
+          chapterVersion: u2.version,
+          unitId: u2.id,
+          unitVersion: u2.version,
+          kind: 'outro',
+          start: u2.end - 5.0,
+          end: Number(u2.end.toFixed(4)) + 0.00004, // +4e-5 above u2.end!
+          reviewStatus: 'approved',
+          evidence: { route: 'v2-recognition', tier: 'L1-acoustic' }
+        }
+      ]
+    })
+    const overlaid = await manager.albumRules.overlay(item, {
+      assetRevision,
+      enabled: true,
+      segments: []
+    })
+    assert.equal(overlaid.segments.length, 2, 'must retain both intro & outro hits despite 4-decimal rounding drift')
+    assert.equal(overlaid.segments[0].start, u2.start)
+    assert.equal(overlaid.segments[1].end, u2.end)
+  })
+
   it('passes all 24 BoundaryPolicy v2 conformance vectors on client/players/BoundaryPolicy.js', async () => {
     const { BoundaryPolicy, COALESCE_EPSILON } = await dynamicImport(
       pathToFileURL(Path.join(repoRoot, 'client/players/BoundaryPolicy.js')).href
@@ -556,6 +737,10 @@ describe('v2 3-tier recognition bridge, compact storage, manual learning & Bound
             policy.failed(policy.lastSkip)
             continue
           }
+          if (op.clearBypass) {
+            policy.clearBypass()
+            continue
+          }
           if ('manual' in op) {
             policy.manualSeek(op.manual)
             continue
@@ -576,6 +761,102 @@ describe('v2 3-tier recognition bridge, compact storage, manual learning & Bound
           }
         }
       }
+    }
+  })
+
+  it('serves cached /boundary-assistance during active recognition without queuing on Python stdin or crashing on EPIPE', async () => {
+    const audioDir = await fs.mkdtemp(Path.join(os.tmpdir(), 'abs-v2-assist-busy-'))
+    try {
+      const f1 = Path.join(audioDir, 'ch1.m4a')
+      await fs.writeFile(f1, Buffer.alloc(1024, 1))
+      const item = {
+        id: 'busy-assist-book',
+        title: 'Busy Assist Book',
+        mediaType: 'book',
+        media: { metadata: { title: 'Busy Assist Book' }, chapters: [] },
+        getTrackList: () => [
+          { index: 1, ino: 'b1', startOffset: 0, duration: 300, metadata: { path: f1, filename: 'ch1.m4a', size: 1024, mtimeMs: 1 } }
+        ]
+      }
+      const model = Review.chapters(item)
+      const source = await manager.sourceEnvelope(item.getTrackList(null), 0, true)
+      const unit = model.units[0]
+
+      // Write a cached ASR record directly to v2-book-cache (simulating mid-scan checkpoint)
+      await fs.writeFile(
+        manager.v2Bridge.bookCachePath(item.id),
+        JSON.stringify({
+          schemaVersion: 'v2-book-cache-1',
+          bookId: item.id,
+          assetRevision: source.assetRevision,
+          l1: { edges: { [`${unit.id}:intro`]: { hit: true, duration: 12.5 } } },
+          asr: {
+            [`${unit.id}:intro`]: {
+              start: 0,
+              end: 30,
+              duration: 30,
+              text: '欢迎收听测试片头',
+              spacedText: '欢 迎 收 听 测 试 片 头',
+              stageUsed: 'sensevoice-small',
+              alignmentValid: true,
+              words: [{ text: '欢', start: 0.1, end: 0.3 }],
+              vadSegments: [[0.1, 12.5]]
+            }
+          }
+        }),
+        'utf8'
+      )
+
+      // Simulate an active in-flight recognize_book pending entry on v2Bridge
+      let workerRpcCalled = false
+      const origAssist = manager.v2Bridge.assistChapter.bind(manager.v2Bridge)
+      manager.v2Bridge.assistChapter = async () => {
+        workerRpcCalled = true
+        throw Error('must not queue read-only assist onto busy Python worker')
+      }
+      manager.v2Bridge.pending.set(9999, {
+        op: 'recognize_book',
+        resolve: () => {},
+        reject: () => {},
+        timer: null
+      })
+
+      try {
+        // 1) Read-only /boundary-assistance must return 200 immediately from Node disk cache
+        const res = await callController(Controller.chapterBoundaryAssistance, {
+          user: editor,
+          libraryItem: item,
+          query: { chapterId: unit.chapterId }
+        })
+        assert.equal(res.statusCode, 200)
+        assert.equal(workerRpcCalled, false)
+        assert.equal(res.body.transcripts.length, 1)
+        assert.equal(res.body.transcripts[0].text, '欢迎收听测试片头')
+        assert.equal(res.body.l1Edges.intro.hit, true)
+
+        // 2) Secondary Python RPC while recognize_book is running must fail fast with 409 V2_WORKER_BUSY (never kill worker)
+        await assert.rejects(
+          manager.v2Bridge.request('match_rules', {}),
+          (err) => err.status === 409 && err.code === 'V2_WORKER_BUSY'
+        )
+        assert.ok(manager.v2Bridge.pending.has(9999), 'active recognize_book must remain intact')
+      } finally {
+        manager.v2Bridge.pending.delete(9999)
+        manager.v2Bridge.assistChapter = origAssist
+      }
+
+      // 3) Emitting EPIPE on child.stdin must be handled cleanly without crashing Node
+      const child = manager.v2Bridge._ensureWorker()
+      let rejectedReason = null
+      const pendingPromise = new Promise((_, reject) => {
+        manager.v2Bridge.pending.set(8888, { op: 'identity', resolve: () => {}, reject: (e) => { rejectedReason = e; reject(e) }, timer: null })
+      })
+      const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+      child.stdin.emit('error', epipe)
+      await assert.rejects(pendingPromise, /EPIPE/)
+      assert.ok(rejectedReason && /EPIPE/.test(rejectedReason.message))
+    } finally {
+      await fs.rm(audioDir, { recursive: true, force: true })
     }
   })
 })

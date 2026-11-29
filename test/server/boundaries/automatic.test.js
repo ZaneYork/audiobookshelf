@@ -214,4 +214,94 @@ describe('Book budget and queue persistence', () => {
       await fs.rm(directory, { recursive: true, force: true })
     }
   })
+  it('ignores sub-millisecond IEEE-754 boundary slivers from adjacent tracks', () => {
+    const boundary = 980667.3348690017
+    const rounded = 980667.334869
+    const driftItem = {
+      id: 'drift-book',
+      media: {
+        chapters: [
+          { id: 0, start: 0, end: rounded, title: 'Ch 1' },
+          { id: 1, start: rounded, end: rounded + 360, title: 'Ch 2' },
+          { id: 2, start: rounded + 360, end: rounded + 720, title: 'Ch 3' }
+        ]
+      },
+      getTrackList: () => [
+        { ino: 't0', startOffset: 0, duration: boundary },
+        { ino: 't1', startOffset: boundary, duration: 360 - (boundary - rounded) },
+        { ino: 't2', startOffset: rounded + 360, duration: 360 }
+      ]
+    }
+    const model = logicalUnits(driftItem)
+    assert.equal(model.state, 'chapters')
+    assert.equal(model.units[0].parts.length, 1)
+    assert.equal(model.units[0].parts[0].fileId, 't0')
+    assert.equal(model.units[1].parts.length, 1)
+    assert.equal(model.units[1].parts[0].fileId, 't1')
+    assert.equal(model.units[1].parts[0].fileStart, 0)
+    const parts = sourceParts(model.units[1], model.units[1].start, model.units[1].start + 45)
+    assert.equal(parts.length, 1)
+    assert.equal(parts[0].fileId, 't1')
+    assert.equal(parts[0].fileStart, 0)
+  })
+  it('expands legacy-trimmed 1-to-1 track chapters to full track bounds without affecting M4B or partial edits', () => {
+    const tracks = [
+      { ino: 't0', startOffset: 0, duration: 373.303 },
+      { ino: 't1', startOffset: 373.303, duration: 362.045 },
+      { ino: 't2', startOffset: 735.348, duration: 380.0 },
+      { ino: 't3', startOffset: 1115.348, duration: 350.0 }
+    ]
+    const legacyTrimmed = {
+      id: 'legacy-gap-book',
+      media: {
+        chapters: [
+          { id: 10, start: 14.0, end: 365.597, title: '第1集' },
+          { id: 11, start: 388.766, end: 727.239, title: '第2集' },
+          { id: 12, start: 750.0, end: 1105.0, title: '第3集' },
+          { id: 13, start: 1115.348, end: 1465.348, title: '第4集' }
+        ]
+      },
+      getTrackList: () => tracks
+    }
+    const expanded = logicalUnits(legacyTrimmed)
+    assert.equal(expanded.state, 'chapters')
+    assert.deepEqual(
+      expanded.units.map((u) => [u.metadataId, u.title, u.start, u.end, u.parts.length, u.parts[0].fileStart, u.parts[0].fileEnd]),
+      [
+        [10, '第1集', 0, 373.303, 1, 0, 373.303],
+        [11, '第2集', 373.303, 735.348, 1, 0, 362.045],
+        [12, '第3集', 735.348, 1115.348, 1, 0, 380.0],
+        [13, '第4集', 1115.348, 1465.348, 1, 0, 350.0]
+      ]
+    )
+    // Negative control 1: single-track M4B with chapter gaps must NOT expand
+    const m4bWithGaps = {
+      id: 'm4b-gap-book',
+      media: {
+        chapters: [
+          { id: 0, start: 15, end: 350, title: 'M1' },
+          { id: 1, start: 370, end: 700, title: 'M2' },
+          { id: 2, start: 720, end: 1050, title: 'M3' }
+        ]
+      },
+      getTrackList: () => [{ ino: 'm0', startOffset: 0, duration: 1100 }]
+    }
+    const m4bModel = logicalUnits(m4bWithGaps)
+    assert.equal(m4bModel.units[0].start, 15)
+    assert.equal(m4bModel.units[0].end, 350)
+    // Negative control 2: 1-to-1 book with only 1 manually adjusted chapter must NOT expand
+    const singleEdit = {
+      id: 'single-edit-book',
+      media: {
+        chapters: [
+          { id: 0, start: 5.0, end: 373.303, title: 'E1' },
+          { id: 1, start: 373.303, end: 735.348, title: 'E2' },
+          { id: 2, start: 735.348, end: 1115.348, title: 'E3' },
+          { id: 3, start: 1115.348, end: 1465.348, title: 'E4' }
+        ]
+      },
+      getTrackList: () => tracks
+    }
+    assert.equal(logicalUnits(singleEdit).units[0].start, 5.0)
+  })
 })

@@ -488,13 +488,14 @@ class AlbumRules {
       }
       for (const hit of state.hits || []) {
         const unit = units.get(hit.unitId)
-        if (!unit || hit.unitVersion !== unit.version || hit.start < unit.start - 1e-6 || hit.end > unit.end + 1e-6) continue
+        if (!unit || hit.unitVersion !== unit.version || hit.start < unit.start - 1e-3 || hit.end > unit.end + 1e-3) continue
         if (hit.evidence?.humanRefId && !activeHumanRefIds.has(hit.evidence.humanRefId)) continue
         if (ManualEdges.locked(manual, unit, hit.kind)) continue
         const group = groups.get(unit.id), overlaps = group.filter(s => !removed.has(s) && s.start < hit.end && s.end > hit.start)
-        if (overlaps.some(s => s.kind !== hit.kind || s.start < unit.start - 1e-6 || s.end > unit.end + 1e-6)) continue
+        if (overlaps.some(s => s.kind !== hit.kind || s.start < unit.start - 1e-3 || s.end > unit.end + 1e-3)) continue
         for (const old of overlaps) removed.add(old)
         const clamped = { ...hit, start: Math.max(unit.start, hit.start), end: Math.min(unit.end, hit.end) }
+        if (clamped.end <= clamped.start) continue
         added.push(clamped)
         group.push(clamped)
       }

@@ -241,7 +241,7 @@ export default {
       this.$emit('setPlaybackRate', playbackRate)
     },
     selectChapter(chapter) {
-      this.seek(chapter.start)
+      this.seek(chapter.start, true)
       this.showChaptersModal = false
     },
     setUseChapterTrack() {
@@ -258,11 +258,11 @@ export default {
         if (this.$refs.trackbar) this.$refs.trackbar.setUseChapterTrack(this.useChapterTrack)
       }
     },
-    seek(time) {
-      this.$emit('seek', time)
+    seek(time, chapterNavigation = false) {
+      this.$emit('seek', time, chapterNavigation)
     },
     restart() {
-      this.seek(0)
+      this.seek(0, true)
     },
     prevChapter() {
       if (!this.currentChapter || this.currentChapterIndex === 0) {
@@ -271,15 +271,15 @@ export default {
       var timeInCurrentChapter = this.currentTime - this.currentChapter.start
       if (timeInCurrentChapter <= 3 && this.chapters[this.currentChapterIndex - 1]) {
         var prevChapter = this.chapters[this.currentChapterIndex - 1]
-        this.seek(prevChapter.start)
+        this.seek(prevChapter.start, true)
       } else {
-        this.seek(this.currentChapter.start)
+        this.seek(this.currentChapter.start, true)
       }
     },
     goToNext() {
       if (this.hasNextChapter) {
         const nextChapter = this.chapters[this.currentChapterIndex + 1]
-        this.seek(nextChapter.start)
+        this.seek(nextChapter.start, true)
       } else if (this.hasNextItemInQueue) {
         this.$emit('nextItemInQueue')
       }

@@ -391,11 +391,16 @@ export default class LocalAudioPlayer extends EventEmitter {
     return true
   }
 
-  seek(time, playWhenReady, automatic = false) {
+  seek(time, playWhenReady, automatic = false, chapterNavigation = false) {
     if (!automatic && this.completedBoundary?.source.id === this.boundarySession?.id && this.boundaryPolicy?.lastSkip?.complete) {
-      return this.undoBoundary().then(success => { if (success) this.seek(time,playWhenReady) })
+      return this.undoBoundary().then(success => { if (success) this.seek(time, playWhenReady, false, chapterNavigation) })
     }
-    if (!automatic) { this.boundaryPending = null; this.boundaryPolicy?.manualSeek(time); this.ctx.lastBoundarySkip = null }
+    if (!automatic) {
+      this.boundaryPending = null
+      if (chapterNavigation) this.boundaryPolicy?.clearBypass()
+      else this.boundaryPolicy?.manualSeek(time)
+      this.ctx.lastBoundarySkip = null
+    }
     if (!this.player) return
 
     this.playWhenReady = playWhenReady

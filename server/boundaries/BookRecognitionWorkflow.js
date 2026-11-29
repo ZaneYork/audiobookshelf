@@ -6,6 +6,7 @@ const ManualEdges = require('./ManualEdges')
 const Edge = require('./SemanticEdgeAnnotation')
 const Decision = require('./SemanticEdgeDecision')
 const { BookRecognitionAdapter, annotationInput } = require('./BookRecognitionAdapter')
+const Logger = require('../Logger')
 
 const VERSION = 'book-rule-workflow-v1'
 const solved = new Set(['present', 'none', 'manual-locked'])
@@ -52,6 +53,31 @@ class BookRecognitionWorkflow {
     return Boolean(!this.customAdapter && this.manager.v2Bridge?.canUseForBook(item))
   }
 
+  async progressOnly(item) {
+    const running = this.running.get(item.id)
+    if (running) {
+      return {
+        state: 'running',
+        total: Number.isFinite(running.status?.total) ? running.status.total : 0,
+        completed: Number.isFinite(running.status?.completed) ? running.status.completed : 0,
+        counts: running.status?.counts || null,
+        reason: running.status?.phase || null,
+        round: 0
+      }
+    }
+    const state = await this.manager.read(this.key(item))
+    if (!state || state.workflowVersion !== VERSION) return null
+    return {
+      state: state.state === 'running' ? 'partial' : state.state,
+      total: state.total || 0,
+      completed: state.completed || 0,
+      counts: state.counts || null,
+      reason: state.state === 'running' ? 'interrupted-resumable' : state.reason || null,
+      round: state.round || 0,
+      updatedAt: state.updatedAt || null
+    }
+  }
+
   async context(item, scope = this.running.get(item.id)?.unitIds) {
     const c = await this.manager.albumRules.context(item)
     return scope ? { ...c, recognitionUnitIds: scope } : c
@@ -63,6 +89,7 @@ class BookRecognitionWorkflow {
       return null
     }
     if (state.v2State === true) {
+      const running = this.running.get(item.id)
       const resolvedModel = model || Review.chapters(item)
       const resolvedSource = source || await this.manager.sourceEnvelope(item.getTrackList(null), 0, true)
       if (state.assetRevision !== resolvedSource.assetRevision || state.geometryRevision !== resolvedModel.geometryRevision) return null
@@ -111,17 +138,27 @@ class BookRecognitionWorkflow {
         const allSolved = rows.length > 0 && rows.every(r => solved.has(r.status))
         return {
           ...state,
-          state: this.running.has(item.id) ? 'running' : allSolved ? 'complete' : 'partial',
-          reason: allSolved ? null : 'versions-changed-resumable',
+          state: running ? 'running' : allSolved ? 'complete' : 'partial',
+          reason: running ? (running.status?.phase || state.reason) : allSolved ? null : 'versions-changed-resumable',
           rows,
-          completed: rows.filter(r => solved.has(r.status)).length,
+          total: running && Number.isFinite(running.status?.total) ? running.status.total : state.total,
+          completed: running && Number.isFinite(running.status?.completed) ? running.status.completed : rows.filter(r => solved.has(r.status)).length,
           counts
+        }
+      }
+      if (running) {
+        return {
+          ...state,
+          state: 'running',
+          reason: running.status?.phase || state.reason,
+          total: Number.isFinite(running.status?.total) ? running.status.total : state.total,
+          completed: Number.isFinite(running.status?.completed) ? running.status.completed : state.completed
         }
       }
       return {
         ...state,
-        state: state.state === 'running' && !this.running.has(item.id) ? 'partial' : state.state,
-        reason: state.state === 'running' && !this.running.has(item.id) ? 'interrupted-resumable' : state.reason
+        state: state.state === 'running' ? 'partial' : state.state,
+        reason: state.state === 'running' ? 'interrupted-resumable' : state.reason
       }
     }
 
@@ -264,12 +301,14 @@ class BookRecognitionWorkflow {
     }
 
     operation.promise = this.runV2(item, user, operation).catch(async error => {
+      Logger.error(`[BookRecognitionWorkflow] v2 recognition failed for item ${item.id}: ${error?.message || error}`)
       const saved = await this.manager.read(this.key(item))
       if (saved) {
         await this.manager.write(this.key(item), {
           ...saved,
           state: 'partial',
-          reason: error.status === 409 ? 'versions-changed-resumable' : 'analysis-unavailable-resumable'
+          reason: error.status === 409 ? 'versions-changed-resumable' : 'analysis-unavailable-resumable',
+          updatedAt: Date.now()
         })
       }
     }).finally(() => this.running.delete(item.id))
@@ -351,7 +390,12 @@ class BookRecognitionWorkflow {
       ev => {
         const running = this.running.get(item.id)
         if (running && Number.isFinite(ev.completed) && Number.isFinite(ev.total)) {
-          running.status = { state: 'running', total: ev.total, completed: ev.completed }
+          running.status = {
+            state: 'running',
+            total: ev.total,
+            completed: ev.completed,
+            ...(ev.phase ? { phase: ev.phase } : {})
+          }
         }
       }
     )

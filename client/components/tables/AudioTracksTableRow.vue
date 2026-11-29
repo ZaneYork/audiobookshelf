@@ -3,7 +3,7 @@
     <td class="text-center">
       <p>{{ track.index }}</p>
     </td>
-    <td class="font-sans">{{ showFullPath ? track.metadata.path : track.metadata.filename }}</td>
+    <td class="font-sans" :class="{ 'cursor-pointer hover:underline': playable }" :title="showFullPath ? track.metadata.path : track.metadata.filename" @click="playable && $emit('playTrack', track)">{{ showFullPath ? track.metadata.path : track.metadata.filename }}</td>
     <td v-if="!showFullPath" class="hidden lg:table-cell">
       {{ track.audioFile.codec || '' }}
     </td>
@@ -27,6 +27,7 @@ export default {
   props: {
     libraryItemId: String,
     showFullPath: Boolean,
+    playable: Boolean,
     track: {
       type: Object,
       default: () => {}

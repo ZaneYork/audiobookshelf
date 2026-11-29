@@ -34,7 +34,11 @@ export default {
   methods: {
     spacer(height) { return { height: height + 'px', padding: 0, border: 0 } },
     onScroll(event) { this.scrollTop = event.target.scrollTop; this.$emit('scroll-position', this.scrollTop) },
-    goToRow(index) { this.$refs.viewport.scrollTop = Math.max(0, Math.min(this.rows.length - 1, Number(index) || 0)) * this.rowHeight },
+    goToRow(index) {
+      const top = Math.max(0, Math.min(Math.max(0, this.rows.length - 1), Number(index) || 0)) * this.rowHeight
+      this.scrollTop = top
+      if (this.$refs.viewport) this.$refs.viewport.scrollTop = top
+    },
     onKey(event) {
       if (event.target !== this.$refs.viewport) return
       const offsets = { ArrowDown: 48, ArrowUp: -48, PageDown: 384, PageUp: -384 }

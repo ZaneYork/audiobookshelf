@@ -57,4 +57,29 @@ describe('Chapter-bound marker editing',()=>{
   const first=Review.chapters(item).units[1],changed=Review.chapters({...item,media:{chapters:[{id:1,title:'One',start:0,end:45},{id:2,title:'Renamed',start:45,end:100}]}}).units[1]
   assert.equal(first.chapterId,changed.chapterId);assert.notEqual(first.version,changed.version)
  })
+ it('clamps IEEE-754 and 2-decimal rounded outro end values at high chapter offsets without rejecting',async()=>{
+  const highStart=1169079.219300999,highEnd=1169766.866307999
+  const highDur=highEnd-highStart // 687.6470069999341 -> .toFixed(6) rounds up to 687.647007 > highDur
+  assert.ok(Number(highDur.toFixed(6))>highDur,'fixture must reproduce IEEE-754 toFixed(6) overflow')
+  const highTracks=[{ino:'p0',index:1,startOffset:0,duration:highStart,metadata:{filename:'pre.m4a'}},{ino:'329282',index:2,startOffset:highStart,duration:687.647007,metadata:{filename:'1584.m4a'}}]
+  const highItem={id:'high-offset-book',mediaType:'book',media:{chapters:[{id:0,title:'Pre',start:0,end:highStart},{id:1583,title:'1584',start:highStart,end:highEnd}]},getTrackList:()=>highTracks}
+  const highSource={assetRevision:'high-v1',duration:highEnd}
+  const highEmpty={version:1,enabled:true,state:'ready',...highSource,manifestRevision:'',segments:[]}
+  manager.sourceEnvelope=async()=>highSource
+  await manager.write(manager.key(highItem.id),{...highEmpty,origin:'manual'})
+  const ch=(await Review.snapshot(manager,highItem,highEmpty)).logicalChapters[1]
+  // Case 1: .toFixed(6) rounded up by 6.59e-11s
+  let saved=await Review.put(manager,highItem,{chapterId:ch.id,chapterVersion:ch.version,assetRevision:highSource.assetRevision,expectedChapterRevision:ch.chapterRevision,edgeReviews:{intro:'preserve',outro:'present'},intro:[],outro:[{start:682.4,end:Number(highDur.toFixed(6))}]})
+  assert.equal(saved.segments.length,1)
+  assert.ok(saved.segments[0].end<=highEnd,'clamped end must not exceed unit.end')
+  assert.equal(saved.segments[0].end,highEnd)
+  // Case 2: unpinned 2-decimal rounded formatEditTime(dur) (687.65 > 687.647007 by 0.003s)
+  const ch2=saved.logicalChapters[1]
+  saved=await Review.put(manager,highItem,{chapterId:ch2.id,chapterVersion:ch2.version,assetRevision:highSource.assetRevision,expectedChapterRevision:ch2.chapterRevision,edgeReviews:{intro:'preserve',outro:'present'},intro:[],outro:[{start:682.4,end:687.65}]})
+  assert.equal(saved.segments.length,1)
+  assert.equal(saved.segments[0].end,highEnd)
+  // Case 3: genuinely out-of-bounds (+0.5s) still rejected
+  const ch3=saved.logicalChapters[1]
+  await assert.rejects(Review.put(manager,highItem,{chapterId:ch3.id,chapterVersion:ch3.version,assetRevision:highSource.assetRevision,expectedChapterRevision:ch3.chapterRevision,edgeReviews:{intro:'preserve',outro:'present'},intro:[],outro:[{start:682.4,end:highDur+0.5}]}),/Boundary outside chapter/)
+ })
 })

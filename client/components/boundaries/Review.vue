@@ -1,12 +1,18 @@
 <template>
-  <div class="bv2-root w-full min-w-0 max-w-full">
+  <div
+    class="bv2-root w-full min-w-0 max-w-full"
+    @touchstart.passive="markUserInteraction"
+    @touchmove.passive="markUserInteraction"
+    @wheel.passive="markUserInteraction"
+    @pointerdown.passive="markUserInteraction"
+  >
     <boundaries-episode-review v-if="episodeId" :item-id="itemId" :episode-id="episodeId" />
     <section v-if="canManage && !episodeId" class="boundary-review w-full min-w-0" :aria-label="$strings.BoundaryHeader">
       <!-- 1. Top Glanceable Summary & Action Bar -->
       <div class="bv2-summary-card bg-primary/60 border border-white/10 rounded-lg p-3.5 mb-3">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 min-w-0">
           <div class="flex flex-wrap items-center gap-2 min-w-0">
-            <button type="button" class="bv2-btn bv2-btn-primary" :disabled="busy || running || !!editing" @click="recognize">
+            <button type="button" class="bv2-btn bv2-btn-primary" :disabled="busy || running || !!editing" @click="requestRecognize">
               <span v-if="running" class="bv2-spinner" aria-hidden="true" />
               <span>{{ recognizeButtonLabel }}</span>
             </button>
@@ -51,7 +57,7 @@
         <boundaries-album-rules
           ref="albumRules"
           :item-id="itemId"
-          :segments="manifest ? manifest.segments : []"
+          :segments="activeSubTab === 'rules' && manifest ? manifest.segments : emptyArray"
           :disabled="busy || running || !!editing"
           @applied="onRulesApplied"
           @rules-loaded="ruleCount = $event"
@@ -64,7 +70,7 @@
           <!-- Filter Bar -->
           <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3 min-w-0">
             <input
-              v-model="search"
+              v-model="searchInput"
               type="search"
               class="bv2-search-input"
               :aria-label="$strings.BoundaryFindChapter"
@@ -77,6 +83,15 @@
               <button type="button" class="bv2-filter-pill" :class="{ 'is-active': filterMode === 'unresolved' }" @click="setFilter('unresolved')">
                 {{ $strings.BoundaryFilterPending || '待处理' }} ({{ unresolvedChapterCount }})
               </button>
+              <button type="button" class="bv2-filter-pill" :class="{ 'is-active': filterMode === 'no-intro' }" @click="setFilter('no-intro')">
+                {{ $strings.BoundaryFilterNoIntro || '无片头' }} ({{ noIntroChapterCount }})
+              </button>
+              <button type="button" class="bv2-filter-pill" :class="{ 'is-active': filterMode === 'no-outro' }" @click="setFilter('no-outro')">
+                {{ $strings.BoundaryFilterNoOutro || '无片尾' }} ({{ noOutroChapterCount }})
+              </button>
+              <button type="button" class="bv2-filter-pill" :class="{ 'is-active': filterMode === 'no-both' }" @click="setFilter('no-both')">
+                {{ $strings.BoundaryFilterNoBoth || '无片头片尾' }} ({{ noBothChapterCount }})
+              </button>
               <button type="button" class="bv2-filter-pill" :class="{ 'is-active': filterMode === 'manual' }" @click="setFilter('manual')">
                 {{ $strings.BoundaryFilterManual || '已人工修正' }} ({{ manualChapterCount }})
               </button>
@@ -85,9 +100,14 @@
 
           <!-- Inline Sticky Mini Audition Bar -->
           <div v-if="audition" class="bv2-audition-bar mb-3">
-            <div class="flex items-center justify-between gap-2 min-w-0 flex-1">
-              <span class="text-xs text-gray-100 truncate">{{ audition.label }}</span>
-              <span v-if="audition.loading" class="text-xs text-gray-400 shrink-0">...</span>
+            <div class="flex flex-col gap-0.5 min-w-0 flex-1">
+              <div class="flex items-center justify-between gap-2 min-w-0">
+                <span class="text-xs text-gray-100 truncate">{{ audition.title }}</span>
+                <span v-if="audition.loading" class="text-xs text-gray-400 shrink-0">...</span>
+              </div>
+              <div v-if="audition.rangeHint" class="text-xs font-mono text-emerald-300 break-words leading-snug">
+                {{ audition.rangeHint }}
+              </div>
             </div>
             <div class="flex items-center gap-2 w-full sm:w-auto min-w-0">
               <audio v-if="previewUrl" ref="miniAudio" controls autoplay :src="previewUrl" :aria-label="$strings.BoundaryAudition" class="bv2-mini-audio" />
@@ -236,18 +256,44 @@
                       />
                     </div>
 
-                    <div class="flex items-center gap-1">
+                    <div class="flex flex-wrap items-center gap-1">
+                      <button type="button" class="bv2-nudge-btn" :disabled="busy" @click="nudgeCutPoint(chapter, kind, -5)">-5s</button>
                       <button type="button" class="bv2-nudge-btn" :disabled="busy" @click="nudgeCutPoint(chapter, kind, -0.5)">-0.5s</button>
                       <button type="button" class="bv2-nudge-btn" :disabled="busy" @click="nudgeCutPoint(chapter, kind, 0.5)">+0.5s</button>
+                      <button type="button" class="bv2-nudge-btn" :disabled="busy" @click="nudgeCutPoint(chapter, kind, 5)">+5s</button>
                     </div>
 
                     <span v-if="draftDurationLabel(chapter, kind)" class="bv2-draft-dur font-mono text-xs">
                       {{ draftDurationLabel(chapter, kind) }}
                     </span>
 
-                    <button type="button" class="bv2-btn bv2-btn-ghost bv2-btn-xs" :disabled="busy || auditionBusy" @click="previewDraftCut(chapter, kind)">
-                      ▶ {{ $strings.BoundaryPreviewDraftBtn || '试听' }}
+                    <button
+                      v-if="kind === 'intro'"
+                      type="button"
+                      class="bv2-btn bv2-btn-ghost bv2-btn-xs"
+                      :disabled="busy || auditionBusy"
+                      @click="previewDraftCut(chapter, 'intro', 'after')"
+                    >
+                      ▶ 试听起播
                     </button>
+                    <template v-else>
+                      <button
+                        type="button"
+                        class="bv2-btn bv2-btn-ghost bv2-btn-xs"
+                        :disabled="busy || auditionBusy"
+                        @click="previewDraftCut(chapter, 'outro', 'before')"
+                      >
+                        ▶ 听切前
+                      </button>
+                      <button
+                        type="button"
+                        class="bv2-btn bv2-btn-ghost bv2-btn-xs"
+                        :disabled="busy || auditionBusy"
+                        @click="previewDraftCut(chapter, 'outro', 'after')"
+                      >
+                        ▶ 听切后
+                      </button>
+                    </template>
                   </div>
                 </div>
 
@@ -309,11 +355,57 @@
           </details>
         </div>
       </div>
+
+      <!-- Recognize / Re-recognize Secondary Confirmation Modal -->
+      <div
+        v-if="confirmRecognizeOpen"
+        class="bv2-confirm-overlay"
+        @click.self="confirmRecognizeOpen = false"
+        @keydown.esc.stop="confirmRecognizeOpen = false"
+      >
+        <div role="alertdialog" aria-modal="true" class="bv2-confirm-dialog rounded-lg shadow-xl p-4">
+          <h3 class="font-semibold text-base text-white mb-2">{{ recognizeConfirmTitle }}</h3>
+          <p class="text-xs sm:text-sm text-gray-300 leading-relaxed mb-4">{{ recognizeConfirmMessage }}</p>
+          <div class="flex items-center justify-end gap-2">
+            <button type="button" class="bv2-btn bv2-btn-ghost" :disabled="busy" @click="confirmRecognizeOpen = false">
+              {{ $strings.ButtonCancel || '取消' }}
+            </button>
+            <button type="button" class="bv2-btn bv2-btn-primary" :disabled="busy" @click="confirmAndRecognize">
+              {{ recognizeConfirmActionLabel }}
+            </button>
+          </div>
+        </div>
+      </div>
     </section>
   </div>
 </template>
 
 <script>
+const EMPTY_ARRAY = Object.freeze([])
+
+function freezeManifest(data) {
+  if (!data || typeof data !== 'object') return data
+  if (Array.isArray(data.logicalChapters)) {
+    for (let i = 0; i < data.logicalChapters.length; i++) {
+      const ch = data.logicalChapters[i]
+      if (ch && typeof ch === 'object') {
+        if (Array.isArray(ch.parts)) Object.freeze(ch.parts)
+        if (ch.edgeStates && typeof ch.edgeStates === 'object') Object.freeze(ch.edgeStates)
+        if (ch.manualEdges && typeof ch.manualEdges === 'object') Object.freeze(ch.manualEdges)
+        Object.freeze(ch)
+      }
+    }
+    Object.freeze(data.logicalChapters)
+  }
+  if (Array.isArray(data.segments)) {
+    for (let i = 0; i < data.segments.length; i++) {
+      if (data.segments[i] && typeof data.segments[i] === 'object') Object.freeze(data.segments[i])
+    }
+    Object.freeze(data.segments)
+  }
+  return Object.freeze(data)
+}
+
 export default {
   props: {
     embedded: Boolean,
@@ -323,12 +415,15 @@ export default {
   data() {
     return {
       manifest: null,
+      liveRecognition: null,
+      emptyArray: EMPTY_ARRAY,
       busy: false,
       auditionBusy: false,
       error: '',
       saveNotice: '',
       activeSubTab: 'chapters',
       ruleCount: 0,
+      searchInput: '',
       search: '',
       filterMode: 'all',
       page: 0,
@@ -344,7 +439,14 @@ export default {
       personalSkipEnabled: false,
       autoBusy: false,
       generation: 0,
-      poll: null
+      poll: null,
+      loadingManifest: false,
+      pollingProgress: false,
+      pendingFullReload: false,
+      lastLoadAt: 0,
+      lastProgressAt: 0,
+      pollErrors: 0,
+      confirmRecognizeOpen: false
     }
   },
   computed: {
@@ -357,60 +459,173 @@ export default {
     autoEndpoint() {
       return `${this.endpoint}/boundary-auto`
     },
+    activeRecognition() {
+      return this.liveRecognition || this.manifest?.recognition || null
+    },
     running() {
-      return this.manifest?.recognition?.state === 'running'
+      return this.activeRecognition?.state === 'running'
+    },
+    hasExistingRecognition() {
+      const state = this.activeRecognition?.state
+      return state === 'completed' || this.readyChapterCount > 0
     },
     recognizeButtonLabel() {
-      const run = this.manifest?.recognition
+      const run = this.activeRecognition
       if (run?.state === 'running') {
         return this.fmt('BoundaryRecognizingProgress', run.completed || 0, run.total || 0)
       }
       if (run?.state === 'partial') {
         return this.$strings.BoundaryRecognizeShortResume || '继续识别'
       }
+      if (this.hasExistingRecognition) {
+        return this.$strings.BoundaryRecognizeAgain || '重新识别全书'
+      }
       return this.$strings.BoundaryRecognizeAll || '自动识别全书'
     },
-    rows() {
-      return (this.manifest?.logicalChapters || []).map((row, index) => ({ ...row, number: index + 1 }))
+    recognizeConfirmTitle() {
+      const state = this.activeRecognition?.state
+      if (state === 'partial') return '确认继续识别？'
+      if (this.hasExistingRecognition) return '确认重新识别全书？'
+      return '确认开始自动识别？'
     },
-    byChapter() {
-      const map = new Map(this.rows.map((c) => [c.id, []]))
-      const rows = this.rows
-      for (const s of this.manifest?.segments || []) {
+    recognizeConfirmActionLabel() {
+      const state = this.activeRecognition?.state
+      if (state === 'partial') return '确认继续'
+      if (this.hasExistingRecognition) return '确认重新识别'
+      return '确认开始'
+    },
+    recognizeConfirmMessage() {
+      const total = this.rows.length
+      const ready = this.readyChapterCount
+      const state = this.activeRecognition?.state
+      if (state === 'partial') {
+        return `本书共 ${total} 集，当前已完成 ${ready} 集。确认继续在后台识别剩余章节吗？`
+      }
+      if (this.hasExistingRecognition) {
+        return `本书共 ${total} 集，当前已有 ${ready} 集识别结果。重新识别将在后台重新分析未锁定章节（大部头书籍可能需要数分钟；已人工修正的章节会保留）。确定要继续吗？`
+      }
+      return `本书共 ${total} 集，将在后台自动分析全书片头/片尾（大部头书籍可能需要数分钟）。确定开始识别吗？`
+    },
+    chapterIndex() {
+      const logical = this.manifest?.logicalChapters || EMPTY_ARRAY
+      const segs = this.manifest?.segments || EMPTY_ARRAY
+      const n = logical.length
+      const rows = new Array(n)
+      const byChapter = new Map()
+      for (let i = 0; i < n; i++) {
+        const ch = logical[i]
+        byChapter.set(ch.id, [])
+        rows[i] = {
+          ...ch,
+          number: i + 1,
+          _searchText: `${i + 1} ${ch.title || ''} ${ch.sourceName || ''}`.toLocaleLowerCase()
+        }
+      }
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i]
         let lo = 0
-        let hi = rows.length
+        let hi = n
         while (lo < hi) {
           const mid = (lo + hi) >> 1
           if (rows[mid].start <= s.start) lo = mid + 1
           else hi = mid
         }
         const c = rows[lo - 1]
-        if (c && s.start < c.end) map.get(c.id).push(s)
+        if (c && s.start < c.end) byChapter.get(c.id).push(s)
       }
-      return map
+      let ready = 0
+      let introPresent = 0
+      let outroPresent = 0
+      let introNoneCount = 0
+      let outroNoneCount = 0
+      let bothNoneCount = 0
+      let unresolved = 0
+      let manual = 0
+      for (let i = 0; i < n; i++) {
+        const ch = rows[i]
+        const list = byChapter.get(ch.id)
+        let firstIntro = null
+        let lastOutro = null
+        for (let j = 0; j < list.length; j++) {
+          const s = list[j]
+          if (s.reviewStatus === 'rejected') continue
+          if (s.kind === 'intro' && !firstIntro) firstIntro = s
+          else if (s.kind === 'outro') lastOutro = s
+        }
+        const introManual = ch.edgeStates?.intro?.status === 'manual-locked' || Boolean(ch.manualEdges?.intro && ['present', 'none', 'confirmed'].includes(ch.manualEdges.intro.status))
+        const outroManual = ch.edgeStates?.outro?.status === 'manual-locked' || Boolean(ch.manualEdges?.outro && ['present', 'none', 'confirmed'].includes(ch.manualEdges.outro.status))
+        const introStatus = ch.edgeStates?.intro?.status || 'queued'
+        const outroStatus = ch.edgeStates?.outro?.status || 'queued'
+        const introNone = !firstIntro && (introStatus === 'none' || introStatus === 'manual-locked' || ch.manualEdges?.intro?.status === 'none')
+        const outroNone = !lastOutro && (outroStatus === 'none' || outroStatus === 'manual-locked' || ch.manualEdges?.outro?.status === 'none')
+        const introUnresolved = !firstIntro && !['present', 'none', 'manual-locked'].includes(introStatus)
+        const outroUnresolved = !lastOutro && !['present', 'none', 'manual-locked'].includes(outroStatus)
+        const isUnresolved = introUnresolved || outroUnresolved
+        const isManual = introManual || outroManual
+        ch._introSeg = firstIntro
+        ch._outroSeg = lastOutro
+        ch._isIntroNone = introNone
+        ch._isOutroNone = outroNone
+        ch._isUnresolved = isUnresolved
+        ch._isManual = isManual
+        Object.freeze(ch)
+        if (firstIntro) introPresent++
+        if (lastOutro) outroPresent++
+        if (introNone) introNoneCount++
+        if (outroNone) outroNoneCount++
+        if (introNone && outroNone) bothNoneCount++
+        if (isUnresolved) unresolved++
+        else ready++
+        if (isManual) manual++
+      }
+      return Object.freeze({
+        rows: Object.freeze(rows),
+        byChapter,
+        stats: Object.freeze({ ready, introPresent, outroPresent, introNoneCount, outroNoneCount, bothNoneCount, unresolved, manual })
+      })
+    },
+    rows() {
+      return this.chapterIndex.rows
+    },
+    byChapter() {
+      return this.chapterIndex.byChapter
     },
     readyChapterCount() {
-      return this.rows.filter((r) => !this.isChapterUnresolved(r)).length
+      return this.chapterIndex.stats.ready
     },
     introPresentCount() {
-      return this.rows.filter((r) => this.segments(r, 'intro').length > 0).length
+      return this.chapterIndex.stats.introPresent
     },
     outroPresentCount() {
-      return this.rows.filter((r) => this.segments(r, 'outro').length > 0).length
+      return this.chapterIndex.stats.outroPresent
+    },
+    noIntroChapterCount() {
+      return this.chapterIndex.stats.introNoneCount
+    },
+    noOutroChapterCount() {
+      return this.chapterIndex.stats.outroNoneCount
+    },
+    noBothChapterCount() {
+      return this.chapterIndex.stats.bothNoneCount
     },
     unresolvedChapterCount() {
-      return this.rows.filter((r) => this.isChapterUnresolved(r)).length
+      return this.chapterIndex.stats.unresolved
     },
     manualChapterCount() {
-      return this.rows.filter((r) => this.isChapterManual(r)).length
+      return this.chapterIndex.stats.manual
     },
     filtered() {
       const query = this.search.trim().toLocaleLowerCase()
-      return this.rows.filter((row) => {
-        if (this.filterMode === 'unresolved' && !this.isChapterUnresolved(row)) return false
-        if (this.filterMode === 'manual' && !this.isChapterManual(row)) return false
+      const rows = this.rows
+      if (this.filterMode === 'all' && !query) return rows
+      return rows.filter((row) => {
+        if (this.filterMode === 'unresolved' && !row._isUnresolved) return false
+        if (this.filterMode === 'no-intro' && !row._isIntroNone) return false
+        if (this.filterMode === 'no-outro' && !row._isOutroNone) return false
+        if (this.filterMode === 'no-both' && !(row._isIntroNone && row._isOutroNone)) return false
+        if (this.filterMode === 'manual' && !row._isManual) return false
         if (!query) return true
-        return `${row.number} ${row.title || ''} ${row.sourceName || ''}`.toLocaleLowerCase().includes(query)
+        return row._searchText.includes(query)
       })
     },
     visible() {
@@ -418,6 +633,16 @@ export default {
     }
   },
   watch: {
+    searchInput(val) {
+      clearTimeout(this._searchTimer)
+      if (!val) {
+        this.search = ''
+        return
+      }
+      this._searchTimer = setTimeout(() => {
+        this.search = val
+      }, 150)
+    },
     search() {
       this.page = 0
     },
@@ -445,18 +670,23 @@ export default {
       return hrs > 0 ? `${hrs}:${String(mins).padStart(2, '0')}:${secs}` : `${mins}:${secs}`
     },
     detailTime(value) {
-      const seconds = Math.max(0, Number(value) || 0)
-      const minutes = Math.floor(seconds / 60)
-      return `${minutes}:${(seconds % 60).toFixed(2).padStart(5, '0')}`
+      const clamped = Math.max(0, Number(value) || 0)
+      const totalCenti = Math.round(clamped * 100)
+      const minutes = Math.floor(totalCenti / 6000)
+      const remCenti = totalCenti - minutes * 6000
+      const secs = Math.floor(remCenti / 100)
+      const centi = remCenti % 100
+      return `${minutes}:${String(secs).padStart(2, '0')}.${String(centi).padStart(2, '0')}`
     },
     formatEditTime(value) {
       const clamped = Math.max(0, Number(value) || 0)
-      const mins = Math.floor(clamped / 60)
-      const rem = clamped - mins * 60
-      const fixed2 = rem.toFixed(2)
-      const trimmed = fixed2.endsWith('0') ? rem.toFixed(1) : fixed2
-      const parts = trimmed.split('.')
-      return `${mins}:${parts[0].padStart(2, '0')}.${parts[1]}`
+      const totalCenti = Math.round(clamped * 100)
+      const mins = Math.floor(totalCenti / 6000)
+      const remCenti = totalCenti - mins * 6000
+      const secs = Math.floor(remCenti / 100)
+      const centi = remCenti % 100
+      const frac = centi % 10 === 0 ? String(centi / 10) : String(centi).padStart(2, '0')
+      return `${mins}:${String(secs).padStart(2, '0')}.${frac}`
     },
     parseEditTime(raw) {
       const text = String(raw ?? '').trim().replace(/：/g, ':')
@@ -485,6 +715,8 @@ export default {
       return (this.byChapter.get(chapter.id) || []).filter((s) => s.kind === kind && s.reviewStatus !== 'rejected')
     },
     primarySegment(chapter, kind) {
+      if (kind === 'intro' && '_introSeg' in chapter) return chapter._introSeg
+      if (kind === 'outro' && '_outroSeg' in chapter) return chapter._outroSeg
       const list = this.segments(chapter, kind)
       if (!list.length) return null
       return kind === 'intro' ? list[0] : list[list.length - 1]
@@ -497,18 +729,20 @@ export default {
       return chapter.edgeStates?.[kind]?.status === 'manual-locked' || Boolean(m && ['present', 'none', 'confirmed'].includes(m.status))
     },
     isChapterManual(chapter) {
+      if ('_isManual' in chapter) return chapter._isManual
       return this.isEdgeManual(chapter, 'intro') || this.isEdgeManual(chapter, 'outro')
     },
     isConfirmedNone(chapter, kind) {
-      if (this.segments(chapter, kind).length > 0) return false
+      if (this.primarySegment(chapter, kind)) return false
       const st = this.edgeStatus(chapter, kind)
       if (st === 'none') return true
       if (st === 'manual-locked') return true
       return chapter.manualEdges?.[kind]?.status === 'none'
     },
     isChapterUnresolved(chapter) {
+      if ('_isUnresolved' in chapter) return chapter._isUnresolved
       return ['intro', 'outro'].some((kind) => {
-        if (this.segments(chapter, kind).length > 0) return false
+        if (this.primarySegment(chapter, kind)) return false
         return !['present', 'none', 'manual-locked'].includes(this.edgeStatus(chapter, kind))
       })
     },
@@ -592,14 +826,62 @@ export default {
         this.loadAutoProfile()
       }
     },
-    async load() {
-      if (!this.canManage || this.episodeId) return
+    markUserInteraction() {
+      this._lastInteractionAt = Date.now()
+    },
+    isUserInteracting() {
+      return Date.now() - (this._lastInteractionAt || 0) < 650
+    },
+    async pollProgress() {
+      if (!this.canManage || this.episodeId || this.pollingProgress || this.loadingManifest) return
       const generation = this.generation
+      this.pollingProgress = true
+      this.lastProgressAt = Date.now()
       try {
-        const { data } = await this.$axios.get(this.endpoint + '/boundaries?review=1')
+        const { data } = await this.$axios.get(this.endpoint + '/boundaries?review=1&progress=1')
+        if (generation !== this.generation) return
+        this.pollErrors = 0
+        const nextRec = data?.recognition || null
+        if (nextRec) {
+          const wasRunning = this.running
+          this.liveRecognition = nextRec
+          if (wasRunning && nextRec.state !== 'running') {
+            if (this.isUserInteracting() || this.editing) {
+              this.pendingFullReload = true
+            } else {
+              this.pendingFullReload = false
+              this.load()
+            }
+          }
+        }
+      } catch (error) {
         if (generation === this.generation) {
+          this.pollErrors++
+          if (this.pollErrors >= 3) this.fail(error)
+        }
+      } finally {
+        if (generation === this.generation) {
+          this.pollingProgress = false
+          this.lastProgressAt = Date.now()
+        }
+      }
+    },
+    async load(isPoll = false) {
+      if (!this.canManage || this.episodeId) return
+      if (isPoll && this.loadingManifest) return
+      const generation = this.generation
+      this.loadingManifest = true
+      this.lastLoadAt = Date.now()
+      try {
+        const { data } = await this.$axios.get(this.endpoint + '/boundaries?review=1&compact=1')
+        if (generation === this.generation) {
+          this.pollErrors = 0
+          this.error = ''
+          this.pendingFullReload = false
           const prior = this.manifest
-          this.manifest = data
+          const wasRunning = this.running
+          this.manifest = freezeManifest(data)
+          this.liveRecognition = data?.recognition || null
           if (prior?.manifestRevision && prior.manifestRevision !== data.manifestRevision) {
             this.$eventBus?.$emit('boundary-markers-changed', {
               itemId: this.itemId,
@@ -607,18 +889,38 @@ export default {
               configId: this.$store?.state?.user?.serverConnectionConfig?.id
             })
           }
-          if (prior?.recognition?.state === 'running' && data.recognition?.state !== 'running') {
+          if (wasRunning && data.recognition?.state !== 'running') {
             this.$refs.albumRules?.load()
             this.loadAutoProfile()
           }
         }
       } catch (error) {
-        if (generation === this.generation) this.fail(error)
+        if (generation === this.generation) {
+          if (isPoll) {
+            this.pollErrors++
+            if (this.pollErrors >= 2) this.fail(error)
+          } else {
+            this.fail(error)
+          }
+        }
+      } finally {
+        if (generation === this.generation) {
+          this.loadingManifest = false
+          this.lastLoadAt = Date.now()
+        }
       }
     },
     async onRulesApplied() {
       await this.load()
       await this.loadAutoProfile()
+    },
+    requestRecognize() {
+      if (this.busy || this.running || this.editing) return
+      this.confirmRecognizeOpen = true
+    },
+    async confirmAndRecognize() {
+      this.confirmRecognizeOpen = false
+      await this.recognize()
     },
     async recognize() {
       this.busy = true
@@ -629,10 +931,15 @@ export default {
         const { data } = await this.$axios.post(this.endpoint + '/boundary-recognize')
         if (generation === this.generation) {
           this.cancel()
-          if (this.manifest) this.$set(this.manifest, 'recognition', data)
-          await this.load()
-          await this.$refs.albumRules?.load()
-          await this.loadAutoProfile()
+          this.liveRecognition = data
+          this.lastProgressAt = Date.now()
+          if (!this.manifest) {
+            await this.load()
+          } else if (data?.state !== 'running') {
+            await this.load()
+            await this.$refs.albumRules?.load()
+            await this.loadAutoProfile()
+          }
         }
       } catch (error) {
         if (generation === this.generation) this.fail(error)
@@ -714,15 +1021,15 @@ export default {
       side.mode = 'present'
       side.dirty = true
       const dur = Math.max(0.1, chapter.end - chapter.start)
-      let s = this.parseEditTime(side.startText)
-      let e = this.parseEditTime(side.endText)
+      let s = kind === 'intro' && side.pinEdge ? 0 : this.parseEditTime(side.startText)
+      let e = kind === 'outro' && side.pinEdge ? dur : this.parseEditTime(side.endText)
       if (!Number.isFinite(s)) s = 0
       if (!Number.isFinite(e)) e = dur
       if (kind === 'intro') {
         e = Math.min(dur - 0.1, Math.max(s + 0.2, Number((e + delta).toFixed(2))))
         side.endText = this.formatEditTime(e)
       } else {
-        s = Math.max(0, Math.min(e - 0.2, Number((s + delta).toFixed(2))))
+        s = Math.max(0, Math.min(Math.min(dur, e) - 0.2, Number((s + delta).toFixed(2))))
         side.startText = this.formatEditTime(s)
       }
     },
@@ -757,13 +1064,19 @@ export default {
         if (side.mode === 'present') {
           const rawStart = kind === 'intro' && side.pinEdge ? 0 : this.parseEditTime(side.startText)
           const rawEnd = kind === 'outro' && side.pinEdge ? dur : this.parseEditTime(side.endText)
-          if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawStart < 0 || rawEnd <= rawStart || rawEnd > dur + 1e-4) {
+          if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawStart < 0 || rawEnd <= rawStart || rawEnd > dur + 0.02) {
+            this.error = this.$strings.BoundaryInvalidInterval
+            return
+          }
+          const clampedStart = Math.max(0, Math.min(dur, Number(rawStart.toFixed(6))))
+          const clampedEnd = Math.min(dur, Number(Math.min(dur, rawEnd).toFixed(6)))
+          if (clampedEnd <= clampedStart) {
             this.error = this.$strings.BoundaryInvalidInterval
             return
           }
           values[kind].push({
-            start: Number(Math.max(0, rawStart).toFixed(6)),
-            end: Number(Math.min(dur, rawEnd).toFixed(6))
+            start: clampedStart,
+            end: clampedEnd
           })
         }
       }
@@ -785,7 +1098,8 @@ export default {
           ...values
         })
         if (generation === this.generation) {
-          this.manifest = data
+          this.manifest = freezeManifest(data)
+          this.liveRecognition = data?.recognition || null
           const chTitle = chapter.title || chapter.sourceName || `#${chapter.number}`
           this.saveNotice = this.fmt('BoundarySavedToast', chTitle)
           this.cancel()
@@ -803,7 +1117,7 @@ export default {
         if (generation === this.generation) this.busy = false
       }
     },
-    async previewDraftCut(chapter, kind) {
+    async previewDraftCut(chapter, kind, direction = null) {
       const side = this.editor?.[kind]
       if (!side) return
       const dur = chapter.end - chapter.start
@@ -814,7 +1128,8 @@ export default {
         return
       }
       const cutBookTime = kind === 'intro' ? chapter.start + e : chapter.start + s
-      await this.playPreviewAround(chapter, kind, cutBookTime, false)
+      const dir = direction || (kind === 'intro' ? 'after' : 'before')
+      await this.playPreviewAround(chapter, kind, cutBookTime, false, dir)
     },
     async quickAudition(chapter, kind, inAssistModal = false) {
       const marks = this.segments(chapter, kind)
@@ -825,26 +1140,44 @@ export default {
         : kind === 'intro'
           ? chapter.start + Math.min(8, (chapter.end - chapter.start) * 0.2)
           : Math.max(chapter.start, chapter.end - 8)
-      await this.playPreviewAround(chapter, kind, position, inAssistModal)
+      await this.playPreviewAround(chapter, kind, position, inAssistModal, kind === 'intro' ? 'after' : 'before')
     },
-    async playPreviewAround(chapter, kind, bookPosition, inAssistModal = false) {
+    async playPreviewAround(chapter, kind, bookPosition, inAssistModal = false, direction = null) {
       if (!this.manifest) return
+      this.error = ''
+      const dir = direction || (kind === 'intro' ? 'after' : 'before')
       const clampedPos = Math.min(chapter.end - 0.05, Math.max(chapter.start, bookPosition))
       const part = (chapter.parts || []).find((p) => clampedPos >= p.start && clampedPos < p.end) || chapter.parts?.[0]
       if (!part) return
-      const leadSec = kind === 'intro' ? 3 : 4
-      const start = Math.max(part.fileStart, part.fileStart + (clampedPos - part.start) - leadSec)
-      const end = Math.min(part.fileEnd, start + 9)
-      if (end <= start) return
+      const fileCut = part.fileStart + (clampedPos - part.start)
+      const windowSec = kind === 'intro' ? 6 : 5
+      // dir === 'after': [cut, cut + windowSec] (first words after intro cut, or skipped outro tail starting at cut)
+      // dir === 'before': [cut - windowSec, cut] (last words before outro cut)
+      const rawStart = dir === 'after' ? Math.max(part.fileStart, fileCut) : Math.max(part.fileStart, fileCut - windowSec)
+      const rawEnd = dir === 'after' ? Math.min(part.fileEnd, rawStart + windowSec) : Math.min(part.fileEnd, fileCut)
+      const start = Math.max(part.fileStart, Number(rawStart.toFixed(6)))
+      const end = Math.min(part.fileEnd, Number(rawEnd.toFixed(6)))
+      if (end <= start + 0.05) {
+        this.error = dir === 'after' ? '当前切点已接近章末，切点后无可试听片段。' : '当前切点已接近章头，切点前无可试听片段。'
+        return
+      }
 
       const chName = chapter.title || chapter.sourceName || `#${chapter.number}`
       const kindName = this.$strings[kind === 'intro' ? 'BoundaryIntro' : 'BoundaryOutro']
-      const relCut = this.shortTime(Math.max(0, bookPosition - chapter.start))
+      const relPlayStart = this.formatEditTime(Math.max(0, part.start + (start - part.fileStart) - chapter.start))
+      const relPlayEnd = this.formatEditTime(Math.max(0, part.start + (end - part.fileStart) - chapter.start))
+      const cueHint =
+        kind === 'intro'
+          ? '切点后：跳过片头从此起播'
+          : dir === 'after'
+            ? '切点后：将被跳过的片尾'
+            : '切点前：播至此处截断跳过'
 
       if (!inAssistModal) {
         this.stopPreview()
         this.audition = {
-          label: `${this.fmt('BoundaryAuditioningLabel', chName, kindName)} (${relCut})`,
+          title: this.fmt('BoundaryAuditioningLabel', chName, kindName),
+          rangeHint: `${relPlayStart} → ${relPlayEnd}（${cueHint}）`,
           loading: true
         }
       } else if (this.assistPreviewUrl) {
@@ -929,28 +1262,46 @@ export default {
     },
     reset() {
       this.generation++
+      clearTimeout(this._searchTimer)
       this.closeAssist()
       this.stopPreview()
       this.cancel()
       this.manifest = null
+      this.liveRecognition = null
+      this.searchInput = ''
       this.search = ''
       this.filterMode = 'all'
       this.page = 0
       this.error = ''
       this.saveNotice = ''
       this.busy = false
+      this.loadingManifest = false
+      this.pollingProgress = false
+      this.pendingFullReload = false
+      this.pollErrors = 0
+      this.confirmRecognizeOpen = false
     }
   },
   mounted() {
+    this._lastInteractionAt = 0
     this.load()
     this.loadAutoProfile()
     this.$eventBus?.$on?.('automatic-boundaries-changed', this.onExternalAutoChanged)
     this.poll = setInterval(() => {
-      if (this.running && !this.busy) this.load()
-    }, 2000)
+      if (this.pendingFullReload && !this.busy && !this.loadingManifest && !this.editing && !this.isUserInteracting()) {
+        this.pendingFullReload = false
+        this.load()
+        return
+      }
+      const intervalMs = 4000
+      if (this.running && !this.busy && !this.loadingManifest && !this.pollingProgress && Date.now() - this.lastProgressAt >= intervalMs) {
+        this.pollProgress()
+      }
+    }, 1000)
   },
   beforeDestroy() {
     this.generation++
+    clearTimeout(this._searchTimer)
     clearInterval(this.poll)
     this.$eventBus?.$off?.('automatic-boundaries-changed', this.onExternalAutoChanged)
     this.stopPreview()
@@ -1169,6 +1520,7 @@ export default {
 .bv2-chapter-row {
   padding: 0.65rem 0.2rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  contain: layout style;
 }
 .bv2-row-main {
   display: grid;
@@ -1380,5 +1732,21 @@ export default {
   overflow-x: hidden;
   background: #232323;
   border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.bv2-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.bv2-confirm-dialog {
+  width: 24rem;
+  max-width: 100%;
+  background: #232323;
+  border: 1px solid rgba(255, 255, 255, 0.16);
 }
 </style>

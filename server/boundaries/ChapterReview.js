@@ -73,7 +73,16 @@ async function snapshot(manager, item, manifest, episodeId = null) {
         chapterRevision: hash([manifest.assetRevision, unit.version, groups.get(unit.id), manifest.chapterEdits?.[unit.chapterId] || null, manifest.edgeEdits?.[unit.chapterId] || null]),
         edgeStates: Object.fromEntries(['intro', 'outro'].map(kind => {
           const locked = require('./ManualEdges').locked(manifest, unit, kind), present = groups.get(unit.id).some(s => s.kind === kind && s.reviewStatus === 'approved')
-          return [kind, edgeStates.get(unit.id + ':' + kind) || { status: locked ? 'manual-locked' : present ? 'present' : 'queued', reason: locked ? 'manual-locked' : present ? null : 'not-started' }]
+          const row = edgeStates.get(unit.id + ':' + kind)
+          if (row) {
+            return [kind, {
+              status: row.status,
+              reason: row.reason ?? null,
+              ...(row.tier ? { tier: row.tier } : {}),
+              ...(row.diagnosticReason ? { diagnosticReason: row.diagnosticReason } : {})
+            }]
+          }
+          return [kind, { status: locked ? 'manual-locked' : present ? 'present' : 'queued', reason: locked ? 'manual-locked' : present ? null : 'not-started' }]
         })),
         recognitionState: require('./ManualEdges').chapterLocked(manifest, unit)
           ? groups.get(unit.id).length ? 'reviewed' : 'no-markers'
@@ -112,6 +121,7 @@ async function put(manager, item, input, user = null) {
   if (!unit || unit.version !== input.chapterVersion || source.assetRevision !== input.assetRevision) { const error = Error('Chapter source changed'); error.status = 409; throw error }
   const edgeReviews = input.edgeReviews
   if (edgeReviews !== undefined && (!edgeReviews || Array.isArray(edgeReviews) || Object.keys(edgeReviews).some(k => !['intro', 'outro'].includes(k)) || !['intro', 'outro'].every(k => ['preserve', 'unreviewed', 'present', 'none'].includes(edgeReviews[k])))) throw Error('Invalid edge review states')
+  const unitDur = unit.end - unit.start
   const replacements = []
   for (const kind of ['intro', 'outro']) {
     if (edgeReviews && ['preserve', 'unreviewed'].includes(edgeReviews[kind])) continue
@@ -119,11 +129,16 @@ async function put(manager, item, input, user = null) {
     if (edgeReviews && (edgeReviews[kind] === 'none' ? values.length !== 0 : values.length === 0)) throw Error('Review state and intervals disagree')
     if (values.length > 50) throw Error('Too many chapter markers')
     for (const value of values) {
-      if (!value || !Number.isFinite(value.start) || !Number.isFinite(value.end) || value.start < 0 || value.end <= value.start || value.end > unit.end - unit.start) throw Error('Boundary outside chapter')
-      replacements.push({ id: 'chapter-' + hash([unit.chapterId, kind, value.start, value.end]), chapterId: unit.chapterId, chapterVersion: unit.version, unitId: unit.id, kind, start: unit.start + value.start, end: unit.start + value.end, reviewStatus: 'approved', evidence: { approval: 'manual-chapter-edit', ...(user?.id ? { reviewerId: user.id } : {}) } })
+      if (!value || !Number.isFinite(value.start) || !Number.isFinite(value.end) || value.start < -0.02 || value.end <= value.start || value.end > unitDur + 0.02) throw Error('Boundary outside chapter')
+      const relStart = Math.max(0, Math.min(unitDur, value.start))
+      const relEnd = Math.min(unitDur, value.end)
+      const absStart = Math.max(unit.start, Math.min(unit.end, unit.start + relStart))
+      const absEnd = Math.min(unit.end, source.duration, unit.start + relEnd)
+      if (absEnd <= absStart) throw Error('Boundary outside chapter')
+      replacements.push({ id: 'chapter-' + hash([unit.chapterId, kind, relStart, relEnd]), chapterId: unit.chapterId, chapterVersion: unit.version, unitId: unit.id, kind, start: absStart, end: absEnd, reviewStatus: 'approved', evidence: { approval: 'manual-chapter-edit', ...(user?.id ? { reviewerId: user.id } : {}) } })
     }
   }
-  if (replacements.reduce((n, s) => n + s.end - s.start, 0) >= unit.end - unit.start) throw Error('Cannot skip all chapter content')
+  if (replacements.reduce((n, s) => n + s.end - s.start, 0) >= unitDur - 1e-6) throw Error('Cannot skip all chapter content')
   let saved
   const key = manager.key(item.id, null)
   await manager.transact(key, async latest => {

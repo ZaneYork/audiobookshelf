@@ -24,10 +24,31 @@ export class BoundaryPolicy {
     this.segments = segments
     this.duration = duration
   }
+  clearBypass() {
+    this.handled.clear()
+    this.visitedRanges = []
+    this.manualPoints.clear()
+    this.lastSkip = null
+  }
   manualSeek(time) {
-    if (Number.isFinite(time) && time >= 0 && time <= this.duration) this.manualPoints.add(time)
-    // Session-long bypass: intentional revisits remain listenable even after pausing.
-    for (const s of this.segments) if (s.start <= time && time < s.end) this.handled.add(s.id)
+    this.handled.clear()
+    this.visitedRanges = []
+    this.manualPoints.clear()
+    if (Number.isFinite(time) && time >= 0 && time <= this.duration) {
+      this.manualPoints.add(time)
+      // Bypass only the segment (and any coalesced successor) containing the manual seek; re-arm all others.
+      const hit = this.segments.find(s => s.start <= time && time < s.end)
+      if (hit) {
+        this.handled.add(hit.id)
+        let end = hit.end
+        for (const s of this.segments) {
+          if (!this.handled.has(s.id) && s.start >= end - 1e-6 && s.start <= end + COALESCE_EPSILON) {
+            this.handled.add(s.id)
+            end = Math.max(end, s.end)
+          }
+        }
+      }
+    }
     this.lastSkip = null
   }
   updated(manifest) {

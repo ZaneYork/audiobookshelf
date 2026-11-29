@@ -397,9 +397,9 @@ export default class PlayerHandler {
     this.player.setPlaybackRate(playbackRate)
   }
 
-  seek(time, shouldSync = true) {
+  seek(time, shouldSync = true, chapterNavigation = false) {
     if (!this.player) return
-    this.player.seek(time, this.playerPlaying)
+    this.player.seek(time, this.playerPlaying, false, chapterNavigation)
     this.ctx.setCurrentTime(time)
 
     // Update progress if paused

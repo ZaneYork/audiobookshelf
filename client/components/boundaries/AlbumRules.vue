@@ -401,10 +401,10 @@ export default {
       try {
         const { data } = await this.$axios.get(this.endpoint)
         if (generation === this.generation) {
-          this.state = data
+          this.state = Object.freeze(data)
           if (this.proposing && data.proposal?.state === 'complete') {
             this.proposing = false
-            this.rules = data.proposal.result.rules || []
+            this.rules = JSON.parse(JSON.stringify(data.proposal.result.rules || []))
             this.expandedIndex = -1
             this.isDirty = true
             if (!this.rules.length) this.error = this.$strings.BoundaryRuleNoProposal
@@ -412,7 +412,7 @@ export default {
             this.proposing = false
             this.error = this.$strings.BoundaryRuleError
           } else if (!this.proposing) {
-            this.rules = data.rules || []
+            this.rules = JSON.parse(JSON.stringify(data.rules || []))
             this.isDirty = false
           }
           this.$emit('rules-loaded', this.rules.length)
@@ -430,8 +430,8 @@ export default {
         const { data } = await this.$axios.post(this.endpoint + '/' + name, body)
         if (generation !== this.generation) return
         if (name === 'preview') {
-          this.result = data
-          this.rules = data.rules
+          this.result = Object.freeze(data)
+          this.rules = JSON.parse(JSON.stringify(data.rules || []))
           this.page = 0
           this.previewStale = false
           this.$nextTick(() => {
@@ -441,14 +441,14 @@ export default {
           this.proposing = data.state === 'running'
           this.invalidate()
           if (!this.proposing) {
-            this.rules = data.rules || []
+            this.rules = JSON.parse(JSON.stringify(data.rules || []))
             this.expandedIndex = -1
             this.isDirty = true
             if (!this.rules.length) this.error = this.$strings.BoundaryRuleNoProposal
           }
         } else {
-          this.state = data
-          this.rules = data.rules || []
+          this.state = Object.freeze(data)
+          this.rules = JSON.parse(JSON.stringify(data.rules || []))
           this.expandedIndex = -1
           this.isDirty = false
           this.invalidate()

@@ -1,6 +1,17 @@
 <template>
   <div v-if="streamLibraryItem" id="mediaPlayerContainer" class="w-full fixed bottom-0 left-0 right-0 h-48 lg:h-40 z-50 bg-primary px-2 lg:px-4 pb-1 lg:pb-4 pt-2">
-    <button v-if="lastBoundarySkip" class="absolute right-12 top-2 px-2 py-1 bg-primary" @click="undoBoundary">{{ $strings.BoundaryUndoSkip }}</button>
+    <div
+      v-if="lastBoundarySkip"
+      class="absolute right-12 top-2 z-50 flex items-center gap-1 rounded-full bg-bg/95 border border-white/15 shadow-lg pl-3 pr-1.5 py-1 text-xs text-gray-100"
+    >
+      <button type="button" class="flex items-center gap-1 font-medium hover:text-white pr-1" @click="undoBoundary">
+        <span class="material-symbols text-sm leading-none">undo</span>
+        <span>{{ $strings.BoundaryUndoSkip || '撤销跳过' }}</span>
+      </button>
+      <button type="button" class="w-5 h-5 rounded-full flex items-center justify-center text-gray-400 hover:text-white" aria-label="Close" @click="clearBoundarySkip">
+        <span class="material-symbols text-sm leading-none">close</span>
+      </button>
+    </div>
     <div class="absolute left-2 top-2 lg:left-4 cursor-pointer">
       <covers-book-cover expand-on-click :library-item="streamLibraryItem" :width="bookCoverWidth" :book-cover-aspect-ratio="coverAspectRatio" />
     </div>
@@ -89,6 +100,20 @@ export default {
       syncFailedToast: null,
       coverAspectRatio: 1,
       lastChapterId: null
+    }
+  },
+  watch: {
+    lastBoundarySkip(val) {
+      if (this._boundarySkipTimer) {
+        clearTimeout(this._boundarySkipTimer)
+        this._boundarySkipTimer = null
+      }
+      if (val) {
+        this._boundarySkipTimer = setTimeout(() => {
+          this._boundarySkipTimer = null
+          this.lastBoundarySkip = null
+        }, 8000)
+      }
     }
   },
   computed: {
@@ -183,8 +208,15 @@ export default {
     }
   },
   methods: {
+    clearBoundarySkip() {
+      if (this._boundarySkipTimer) {
+        clearTimeout(this._boundarySkipTimer)
+        this._boundarySkipTimer = null
+      }
+      this.lastBoundarySkip = null
+    },
     async undoBoundary() {
-      if (await this.playerHandler.player?.undoBoundary?.()) this.lastBoundarySkip = null
+      if (await this.playerHandler.player?.undoBoundary?.()) this.clearBoundarySkip()
       else this.$toast.error('Unable to undo: progress or source may have changed')
     },
     mediaFinished(libraryItemId, episodeId) {
@@ -298,8 +330,8 @@ export default {
       this.currentPlaybackRate = playbackRate
       this.playerHandler.setPlaybackRate(playbackRate)
     },
-    seek(time) {
-      this.playerHandler.seek(time)
+    seek(time, chapterNavigation = false) {
+      this.playerHandler.seek(time, true, chapterNavigation)
     },
     playbackTimeUpdate(time) {
       // When updating progress from another session
@@ -570,6 +602,7 @@ export default {
     this.$eventBus.$on('pause-item', this.pauseItem)
   },
   beforeDestroy() {
+    this.clearBoundarySkip()
     this.$eventBus.$off('boundary-markers-changed',this.boundaryMarkersChanged)
     this.$eventBus.$off('automatic-boundaries-changed', this.automaticBoundarySettingChanged)
     this.$eventBus.$off('cast-session-active', this.castSessionActive)

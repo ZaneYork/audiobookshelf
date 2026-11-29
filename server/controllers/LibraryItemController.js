@@ -73,9 +73,36 @@ class LibraryItemController {
     if (req.query.review === '1' && !req.user.canUpdate) return res.sendStatus(403)
     try {
       const manager = require('../boundaries/BoundaryManager').getBoundaryManager()
+      if (req.query.review === '1' && req.query.progress === '1') {
+        const wf = !episodeId && req.libraryItem.mediaType === 'book' && manager.bookRecognition
+          ? await manager.bookRecognition.progressOnly(req.libraryItem)
+          : null
+        const run = manager.automatic.recognitionRuns?.get(req.libraryItem.id)
+        const recognition = wf || (run ? { state: run.state, total: run.total, completed: run.completed } : { state: 'idle', total: 0, completed: 0 })
+        if (typeof res.setHeader === 'function') res.setHeader('Cache-Control', 'no-store')
+        return res.json({ recognition })
+      }
       let manifest = await manager.get(req.libraryItem, episodeId, 0, Number(req.query.currentTime) || 0, req.query.review === '1', req.user)
       if (req.query.review === '1' && req.libraryItem.mediaType === 'book') manifest = await require('../boundaries/ChapterReview').snapshot(manager, req.libraryItem, manifest, episodeId)
-      res.json({ ...manifest, ...(req.query.review === '1' ? { sourceChapters: (req.libraryItem.media.chapters || []).map(c => ({ id: c.id, title: c.title, start: c.start, end: c.end })) } : {}), analysisEnabled: require('../boundaries/BoundaryManager').getBoundaryManager().options.enabled === true, sourceFiles: req.libraryItem.getTrackList(episodeId).map(t => ({ ...(req.query.review === '1' ? { fileId: String(t.ino || t.index) } : {}), filename: t.metadata?.filename || '', size: t.metadata?.size || 0, startOffset: t.startOffset, duration: t.duration, mtimeMs: t.metadata?.mtimeMs ?? null })) })
+      const compactBookReview = req.query.review === '1' && req.query.compact === '1' && req.libraryItem.mediaType === 'book' && !episodeId
+      const payload = compactBookReview
+        ? { ...manifest, analysisEnabled: manager.options.enabled === true }
+        : { ...manifest, ...(req.query.review === '1' ? { sourceChapters: (req.libraryItem.media.chapters || []).map(c => ({ id: c.id, title: c.title, start: c.start, end: c.end })) } : {}), analysisEnabled: manager.options.enabled === true, sourceFiles: req.libraryItem.getTrackList(episodeId).map(t => ({ ...(req.query.review === '1' ? { fileId: String(t.ino || t.index) } : {}), filename: t.metadata?.filename || '', size: t.metadata?.size || 0, startOffset: t.startOffset, duration: t.duration, mtimeMs: t.metadata?.mtimeMs ?? null })) }
+      if (typeof res.setHeader === 'function' && typeof res.end === 'function' && typeof req.headers?.['accept-encoding'] === 'string' && /\bgzip\b/i.test(req.headers['accept-encoding'])) {
+        const raw = Buffer.from(JSON.stringify(payload), 'utf8')
+        if (raw.length >= 32768) {
+          const etag = 'W/"' + require('node:crypto').createHash('sha1').update(raw).digest('base64url') + '"'
+          res.setHeader('ETag', etag)
+          res.setHeader('Vary', 'Accept-Encoding')
+          if (req.headers['if-none-match'] === etag) return res.sendStatus(304)
+          const gz = await new Promise((resolve, reject) => require('node:zlib').gzip(raw, { level: 4 }, (err, out) => (err ? reject(err) : resolve(out))))
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.setHeader('Content-Encoding', 'gzip')
+          res.setHeader('Content-Length', String(gz.length))
+          return res.end(gz)
+        }
+      }
+      res.json(payload)
     } catch { res.status(503).json({ state: 'error', enabled: false, segments: [] }) }
   }
 
@@ -91,7 +118,20 @@ class LibraryItemController {
   async putChapterBoundaries(req,res){
     if(!req.user.canUpdate)return res.sendStatus(403)
     if(req.libraryItem.mediaType!=='book')return res.sendStatus(400)
-    try{res.json(await require('../boundaries/ChapterReview').put(require('../boundaries/BoundaryManager').getBoundaryManager(),req.libraryItem,req.body,req.user))}
+    try{
+      const payload=await require('../boundaries/ChapterReview').put(require('../boundaries/BoundaryManager').getBoundaryManager(),req.libraryItem,req.body,req.user)
+      if (typeof res.setHeader === 'function' && typeof res.end === 'function' && typeof req.headers?.['accept-encoding'] === 'string' && /\bgzip\b/i.test(req.headers['accept-encoding'])) {
+        const raw = Buffer.from(JSON.stringify(payload), 'utf8')
+        if (raw.length >= 32768) {
+          const gz = await new Promise((resolve, reject) => require('node:zlib').gzip(raw, { level: 4 }, (err, out) => (err ? reject(err) : resolve(out))))
+          res.setHeader('Content-Type', 'application/json; charset=utf-8')
+          res.setHeader('Content-Encoding', 'gzip')
+          res.setHeader('Content-Length', String(gz.length))
+          return res.end(gz)
+        }
+      }
+      res.json(payload)
+    }
     catch(error){res.status(error.status||400).json({error:error.status===409?'Chapter changed; reload':'Invalid chapter boundaries'})}
   }
   async albumBoundaryRules(req,res){
@@ -111,10 +151,20 @@ class LibraryItemController {
       const manager=require('../boundaries/BoundaryManager').getBoundaryManager(),model=require('../boundaries/ChapterReview').chapters(req.libraryItem)
       const chapter=model.units.find(u=>u.chapterId===req.query.chapterId)
       if(!chapter)return res.sendStatus(404)
-      const source=await manager.sourceEnvelope(req.libraryItem.getTrackList(null),0,true)
+      const wantTranscribe=req.query.transcribe==='1'
+      const source=await manager.sourceEnvelope(req.libraryItem.getTrackList(null),chapter.start,wantTranscribe)
       if(manager.bookRecognition?.canSyncV2?.(req.libraryItem)){
-        const assist=await manager.v2Bridge.assistChapter({book:manager.v2Bridge.buildBookPayload(req.libraryItem,model,source),chapterId:chapter.chapterId,unitId:chapter.id,transcribeIfMissing:req.query.transcribe==='1'})
-        if(assist.transcripts?.length || req.query.transcribe==='1')return res.json({chapterId:chapter.chapterId,chapterVersion:chapter.version,assetRevision:source.assetRevision,transcripts:assist.transcripts||[],l1Edges:assist.l1Edges||null,predictionRows:assist.predictionRows||null})
+        if(!wantTranscribe){
+          const cachedAssist=await manager.v2Bridge.readCachedAssist(req.libraryItem,chapter,source)
+          if(cachedAssist){
+            return res.json({chapterId:chapter.chapterId,chapterVersion:chapter.version,assetRevision:source.assetRevision,transcripts:cachedAssist.transcripts||[],l1Edges:cachedAssist.l1Edges||null,predictionRows:cachedAssist.predictionRows||null})
+          }
+          if(!manager.v2Bridge.allowPhase1CacheSeed || manager.v2Bridge.isRecognizeRunning()){
+            return res.json({chapterId:chapter.chapterId,chapterVersion:chapter.version,assetRevision:source.assetRevision,transcripts:[],l1Edges:null,predictionRows:null})
+          }
+        }
+        const assist=await manager.v2Bridge.assistChapter({book:manager.v2Bridge.buildBookPayload(req.libraryItem,model,source),chapterId:chapter.chapterId,unitId:chapter.id,transcribeIfMissing:wantTranscribe})
+        if(assist.transcripts?.length || wantTranscribe)return res.json({chapterId:chapter.chapterId,chapterVersion:chapter.version,assetRevision:source.assetRevision,transcripts:assist.transcripts||[],l1Edges:assist.l1Edges||null,predictionRows:assist.predictionRows||null})
       }
       const imported=await manager.read('chapter-assistance-'+require('../boundaries/contract').hash(req.libraryItem.id))
       const record=await manager.read(manager.automatic.key(req.libraryItem))
@@ -125,7 +175,7 @@ class LibraryItemController {
         transcripts.push({id:row.id,start:row.start,end:row.end,text:row.text,modelId:row.modelId,provider:row.provider,reason:typeof row.reason==='string'?row.reason:typeof row.annotation?.reason==='string'?row.annotation.reason:'',words:row.words || (cached?.words||[]).map(w=>({...w,start:row.start+w.start,end:row.start+w.end}))})
       }
       res.json({chapterId:chapter.chapterId,chapterVersion:chapter.version,assetRevision:source.assetRevision,transcripts})
-    } catch { res.status(503).json({error:'Cached assistance unavailable'}) }
+    } catch (error) { res.status(error?.status===409?409:503).json({error:error?.status===409?'Recognition in progress; retry shortly':'Cached assistance unavailable'}) }
   }
 
   async putAutomaticBoundaries(req, res) {

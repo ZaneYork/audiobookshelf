@@ -96,6 +96,50 @@ class V2BoundaryBridge {
     }
   }
 
+  async readCachedAssist(item, chapter, source = null) {
+    const bookCache = await this.readBookCache(item.id, source?.assetRevision || null)
+    if (!bookCache) return null
+    const uid = chapter.id
+    const asrMap = bookCache.asr || {}
+    const l1EdgesMap = bookCache.l1?.edges || {}
+    const transcripts = []
+    for (const kind of ['intro', 'outro']) {
+      const ek = `${uid}:${kind}`
+      const rec = asrMap[ek]
+      if (!rec) continue
+      const stageUsed = String(rec.stageUsed || 'sensevoice-small')
+      transcripts.push({
+        id: String(rec.cacheId || 'v2-asr-' + hash([uid, kind, rec.start, rec.end]).slice(0, 20)),
+        unitId: uid,
+        chapterId: chapter.chapterId,
+        kind,
+        start: Number(rec.start),
+        end: Number(rec.end),
+        duration: Number(rec.duration),
+        text: String(rec.text || ''),
+        spacedText: String(rec.spacedText || ''),
+        provider: `${stageUsed}-v2-local`,
+        modelId: String(rec.modelIdentities?.[stageUsed]?.modelId || `${stageUsed}-v2`),
+        alignmentValid: rec.alignmentValid !== false,
+        reason: `v2 VAD-segmented ASR (${stageUsed}, ${(rec.vadSegments || []).length} speech segments)`,
+        words: Array.isArray(rec.words) ? rec.words : [],
+        vadSegments: Array.isArray(rec.vadSegments) ? rec.vadSegments : []
+      })
+    }
+    const l1Edges = {
+      intro: l1EdgesMap[`${uid}:intro`] || null,
+      outro: l1EdgesMap[`${uid}:outro`] || null
+    }
+    return { transcripts, l1Edges, predictionRows: null }
+  }
+
+  isRecognizeRunning() {
+    for (const entry of this.pending.values()) {
+      if (entry.op === 'recognize_book') return true
+    }
+    return false
+  }
+
   buildBookPayload(item, model, source) {
     const tracks = (item.getTrackList(null) || []).map((t, index) => ({
       index: Number.isFinite(t.index) ? t.index : index + 1,
@@ -211,6 +255,9 @@ class V2BoundaryBridge {
             ? seg.evidence?.humanRefId || null
             : null
 
+      const clampedStart = Math.max(unit.start, Number(seg.start))
+      const clampedEnd = Math.min(unit.end, Number(seg.end))
+      if (!(clampedEnd > clampedStart)) continue
       hits.push({
         id: seg.id,
         chapterId: unit.chapterId,
@@ -218,8 +265,8 @@ class V2BoundaryBridge {
         unitId: unit.id,
         unitVersion: unit.version,
         kind: seg.kind,
-        start: seg.start,
-        end: seg.end,
+        start: clampedStart,
+        end: clampedEnd,
         reviewStatus: 'approved',
         ruleId: rawRuleId,
         ruleVersion: seg.evidence?.ruleVersion ?? 1,
@@ -352,14 +399,33 @@ class V2BoundaryBridge {
       }
     })
 
-    const failPending = (reason) => {
+    const failPending = (reason, terminateChild = false) => {
       if (this.child === child) this.child = null
+      if (terminateChild && child && !child.killed) {
+        try { child.stdin?.destroy() } catch {}
+        try { child.kill('SIGTERM') } catch {}
+      }
       for (const [, entry] of this.pending) {
         clearTimeout(entry.timer)
         entry.reject(Error(reason))
       }
       this.pending.clear()
     }
+
+    child.stdin.on('error', (err) => {
+      if (err && (err.code === 'EPIPE' || err.code === 'ERR_STREAM_DESTROYED')) {
+        Logger.warn(`[V2BoundaryBridge] worker stdin closed (${err.code}); failing pending requests cleanly`)
+      } else {
+        Logger.error(`[V2BoundaryBridge] worker stdin error: ${err?.message || err}`)
+      }
+      failPending('v2 boundary worker stdin error: ' + (err?.message || 'EPIPE'), true)
+    })
+    child.stdout.on('error', (err) => {
+      Logger.warn(`[V2BoundaryBridge] worker stdout error: ${err?.message || err}`)
+    })
+    child.stderr.on('error', (err) => {
+      Logger.warn(`[V2BoundaryBridge] worker stderr error: ${err?.message || err}`)
+    })
 
     child.on('error', (err) => {
       failPending('v2 boundary worker spawn error: ' + err.message)
@@ -403,6 +469,12 @@ class V2BoundaryBridge {
 
   request(op, payload = {}, options = {}) {
     return new Promise((resolve, reject) => {
+      if (op !== 'recognize_book' && this.isRecognizeRunning()) {
+        const busyErr = Error(`v2 boundary worker busy with recognition (${op})`)
+        busyErr.status = 409
+        busyErr.code = 'V2_WORKER_BUSY'
+        return reject(busyErr)
+      }
       let child
       try {
         child = this._ensureWorker()
@@ -414,17 +486,21 @@ class V2BoundaryBridge {
         this.idleTimer = null
       }
       const requestId = this.nextRequestId++
-      const timeoutMs = Number(options.timeoutMs || (op === 'recognize_book' ? 600000 : 120000))
+      const defaultRecognizeTimeout = Number(process.env.ABS_BOUNDARY_V2_RECOGNIZE_TIMEOUT_MS || 600000)
+      const timeoutMs = Number(options.timeoutMs || (op === 'recognize_book' ? defaultRecognizeTimeout : 120000))
       const armTimer = () => {
         const t = setTimeout(() => {
           this.pending.delete(requestId)
-          this._killWorker()
+          if (op === 'recognize_book' || !this.isRecognizeRunning()) {
+            this._killWorker()
+          }
           reject(Error(`v2 boundary worker timeout (${op})`))
         }, timeoutMs)
         t.unref?.()
         return t
       }
       const entry = {
+        op,
         resolve,
         reject,
         timer: armTimer(),
@@ -442,6 +518,11 @@ class V2BoundaryBridge {
         requestId,
         op
       })
+      if (!child.stdin || child.stdin.destroyed || child.stdin.writable === false) {
+        clearTimeout(entry.timer)
+        this.pending.delete(requestId)
+        return reject(Error(`v2 boundary worker stdin unavailable (${op})`))
+      }
       child.stdin.write(message + '\n', 'utf8', (err) => {
         if (err && this.pending.has(requestId)) {
           clearTimeout(entry.timer)
@@ -461,7 +542,8 @@ class V2BoundaryBridge {
 
   async recognizeBook(params, onProgress = null) {
     await fs.mkdir(this.manager.directory, { recursive: true })
-    return this.request('recognize_book', { cacheDir: this.manager.directory, ...params }, { onProgress, timeoutMs: 600000 })
+    const timeoutMs = Number(process.env.ABS_BOUNDARY_V2_RECOGNIZE_TIMEOUT_MS || 600000)
+    return this.request('recognize_book', { cacheDir: this.manager.directory, ...params }, { onProgress, timeoutMs })
   }
 
   async assistChapter(params) {
@@ -488,7 +570,7 @@ class V2BoundaryBridge {
     this.child = null
     if (child && !child.killed) {
       try {
-        child.stdin?.end()
+        child.stdin?.destroy()
       } catch {}
       try {
         child.kill('SIGTERM')
